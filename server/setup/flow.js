@@ -4,7 +4,7 @@
 //
 // Every outside effect is a parameter (cli.js gives the real ones), so tests run all of it without a
 // window, the clipboard, a port or the real home folder.
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { ensureInstallMarker, ownedInstall } from "../app-home.js";
 import { autodomHome } from "../automation-store.js";
@@ -36,6 +36,9 @@ const KINDS = [
 const FLAG = { setup: "", status: " --status", uninstall: " --uninstall" };
 const commands = (platform, { owned }, text) =>
   owned ? text : text.replace(/\bautodom (setup|status|uninstall)\b/g, (_m, c) => `${platform === "win32" ? ".\\setup.ps1" : "./setup.sh"}${FLAG[c]}`);
+
+// A skill file has the name of the AI tool it is for.
+const titleOf = (area) => (area.kind === "skill" ? `${area.name}, skill file` : area.name);
 
 const errorText = (err) => (err?.message ? err.message : String(err));
 
@@ -70,7 +73,8 @@ export async function runFlow(o) {
   } catch (err) {
     if (!(err instanceof Usage)) throw err;
     io.log(commands(o.platform, o.install, `AutoDOM: ${err.message}`));
-    io.log(commands(o.platform, o.install, "Nothing was changed. See: autodom setup --help"));
+    const copied = o.env.AUTODOM_JUST_COPIED === o.install.root;
+    io.log(commands(o.platform, o.install, `${copied ? `Nothing else was changed: AutoDOM was copied to ${o.install.root}.` : "Nothing was changed."} See: autodom setup --help`));
     return EXIT.usage;
   }
 }
@@ -81,7 +85,15 @@ function context(o, opts) {
   const holdsHome = resolve(home) === here || resolve(home).startsWith(here.endsWith(sep) ? here : here + sep);
   const isProject = !holdsHome && here !== resolve(install.root) && existsSync(join(here, ".git"));
   if (opts.scope === "project" && (holdsHome || here === resolve(install.root))) throw new Usage(`--scope project is for a project's folder, and this is ${here}`);
-  const show = (text) => (home.length > 1 ? String(text).replaceAll(home + sep, `~${sep}`) : String(text));
+  // The home folder as ~, in each way it may be written: as given, tidied up, and without links.
+  let real = home;
+  try {
+    real = realpathSync(home);
+  } catch {
+    // not there: then no path is in it
+  }
+  const homes = [...new Set([home, resolve(home), real])].filter((h) => h.length > 1).sort((a, b) => b.length - a.length);
+  const show = (text) => homes.reduce((t, h) => t.replaceAll(h.endsWith(sep) ? h : h + sep, `~${sep}`), String(text));
   return {
     platform, home, env, install,
     root: install.root,
@@ -93,9 +105,11 @@ function context(o, opts) {
     project: opts.scope === "project" || isProject ? here : null,
     browserDirs: opts.browserDirs, extensionIds: opts.extensionIds,
     record: openRecord(autodomHome(env), env),
-    picked: new Set(), replace: new Set(), links: new Map(), moved: false, bridge: null,
+    picked: new Set(), replace: new Set(), repoint: new Set(), links: new Map(), moved: false, bridge: null,
     has: o.has, exists: o.exists, local: o.local ?? ((p) => p), reg: o.reg, askHelper: o.askHelper, isPublished: o.isPublished,
     show,
+    // The npm command makes the AutoDOM folder before setup starts, when there is none.
+    unchanged: env.AUTODOM_JUST_COPIED === install.root ? `Nothing else was changed: AutoDOM was copied to ${show(install.root)}.` : "Nothing was changed.",
     log: (line = "") => io.log(commands(platform, install, line)),
     say: (line) => io.log(commands(platform, install, show(line))),
   };
@@ -113,7 +127,7 @@ const ask = async (o, port) => {
 const worst = (results) => (results.some((r) => r.state === "failed") ? EXIT.failed : results.some((r) => r.state === "action") ? EXIT.action : EXIT.ready);
 
 function report(ctx, area, { state, text, fix = [] }) {
-  ctx.say(`  ${SIGN[state]} ${area.name}: ${text}`);
+  ctx.say(`  ${SIGN[state]} ${titleOf(area)}: ${text}`);
   for (const line of fix) ctx.say(`      ${line}`);
 }
 
@@ -153,7 +167,7 @@ async function setup(o, opts, ctx) {
   const picked = await choose(o, opts, ctx, found, { old, given });
   if (picked === null) return stopped(ctx);
   if (!picked.length) {
-    log("  Nothing was chosen, so nothing was changed.");
+    log(`  Nothing was chosen. ${ctx.unchanged}`);
     return EXIT.ready;
   }
   if (opts.extensionIds.length && !picked.some((a) => a.kind === "browser")) throw new Usage("--extension-id is for a browser: name one with --browsers");
@@ -172,13 +186,26 @@ async function setup(o, opts, ctx) {
     if (yes) ctx.replace.add(keyOf(a));
     else out(a, await verify(a, ctx));
   }
+  // An old entry of another name, such as autodom-dev, was somebody's own choice.
+  const asides = [];
+  for (const a of picked.filter((x) => !results.has(x))) {
+    for (const other of found.get(a)?.others ?? []) {
+      const which = `"${other.name}"${other.scope === null ? "" : ` of the project ${other.scope}`} in ${other.file}`;
+      const yes = io.isTTY && !opts.yes ? await io.prompt.confirm(`${ctx.show(`${a.name}: ${which} starts the AutoDOM of another folder`)}. Let it start this one?`, false) : false;
+      if (yes === null) return stopped(ctx);
+      if (yes) ctx.repoint.add(other.id);
+      else asides.push(`${a.name}: ${which} starts the AutoDOM of another folder. It is left as it is`);
+    }
+  }
   for (const a of picked.filter((x) => found.get(x)?.state === "unreadable")) out(a, await verify(a, ctx));
 
   // Servers of an old folder: on setup's port, and on those of the entries that will start this one.
   const taken = oldClients.filter((a) => picked.includes(a));
-  const leaveOld = oldClients.length > 0 && !taken.length; // as the user chose
+  // Only when an AI tool is set up: else the ones that use the old server stay as they are.
+  const leaveOld = !picked.some((a) => a.kind === "client") || (oldClients.length > 0 && !taken.length);
+  const repointed = picked.flatMap((a) => found.get(a)?.others ?? []).filter((e) => ctx.repoint.has(e.id));
   const oldServers = [];
-  for (const port of ctx.owned ? new Set([opts.port, ...taken.flatMap((a) => found.get(a).ports ?? [])]) : []) {
+  for (const port of ctx.owned ? new Set([opts.port, ...taken.flatMap((a) => found.get(a).ports ?? []), ...repointed.map((e) => e.port)]) : []) {
     const answer = await ask(o, port);
     if (answer !== null && answer.install?.kind !== "owned") oldServers.push({ port, status: answer });
   }
@@ -193,20 +220,24 @@ async function setup(o, opts, ctx) {
       const plan = a.plan(ctx);
       const changes = plan.filter((p) => p.do !== "none");
       if (changes.length) todo.push(a);
-      say(`   ${a.name}${changes.length ? "" : `: ${plan.find((p) => /^no/.test(p.what))?.what ?? "nothing, it is set up"}`}`);
+      say(`   ${titleOf(a)}${changes.length ? "" : `: ${plan.find((p) => /^no/.test(p.what))?.what ?? "nothing, it is set up"}`}`);
       for (const p of changes.filter((c) => !shown.has(c.target) && shown.add(c.target))) say(`     ${{ create: "new file", change: "change", register: "register" }[p.do]}: ${p.target} (${p.what})`);
     } catch (err) {
       out(a, { state: "failed", text: errorText(err) });
     }
   }
-  for (const [a, r] of results) report(ctx, a, r);
+  for (const a of results.keys()) say(`   ${titleOf(a)}: nothing, ${opts.dryRun ? "see below" : "see the result"}`);
+  for (const line of asides) say(`  ! ${line}`);
   if (oldServers.length && !leaveOld) log("   The server of the old AutoDOM folder will be asked to stop once nothing uses it.");
   if (todo.some((a) => a.kind !== "browser")) say(`   A file that is changed gets a backup beside it. What was added is noted in ${ctx.record.file}.`);
   const others = oldClients.filter((a) => !picked.includes(a));
   for (const a of others) say(`  ! ${a.name} still starts an old AutoDOM folder. To change that, run "autodom setup" in a terminal, or: autodom setup --clients ${a.id} --yes`);
 
+  if (ctx.record.isDamaged()) say(`  ! ${DAMAGED(ctx)}. It is kept under another name, and a new one begun`);
+
   if (opts.dryRun) {
     log();
+    for (const [a, r] of results) report(ctx, a, r);
     log("  This was a dry run: nothing was changed.");
     return EXIT.ready;
   }
@@ -214,7 +245,7 @@ async function setup(o, opts, ctx) {
     const yes = await io.prompt.confirm("Go on?");
     if (yes === null) return stopped(ctx);
     if (!yes) {
-      log("  Nothing was changed.");
+      log(`  ${ctx.unchanged}`);
       return EXIT.ready;
     }
   }
@@ -230,11 +261,11 @@ async function setup(o, opts, ctx) {
       const done = a.apply(ctx).changed;
       if (done.length) changed.push(a);
       const backups = done.map((c) => c.backup).filter(Boolean);
-      say(`  ✓ ${a.name}: ${done.length ? `done${backups.length ? ` (backup: ${backups.join(", ")})` : ""}` : "nothing to change"}`);
+      say(`  ✓ ${titleOf(a)}: ${done.length ? `done${backups.length ? ` (backup: ${backups.join(", ")})` : ""}` : "nothing to change"}`);
     } catch (err) {
       if (err?.code === "AUTODOM_TEST_GUARD") throw err; // a test's mistake must not look like a failed area
-      out(a, { state: "failed", text: errorText(err), ...(a.kind !== "browser" && { fix: ["Its files are as they were"] }) });
-      say(`  ✗ ${a.name}: ${errorText(err)}`);
+      out(a, { state: "failed", text: errorText(err), ...(!err?.kept && { fix: ["Its files are as they were"] }) });
+      say(`  ✗ ${titleOf(a)}: not done, see the result`);
     }
   }
   if (opts.extensionIds.length) log(`  ! The AutoDOM server lets ${opts.extensionIds.join(", ")} in only when AUTODOM_ALLOWED_EXTENSION_IDS names it (SECURITY.md)`);
@@ -262,7 +293,7 @@ async function setup(o, opts, ctx) {
 
 function stopped(ctx, begun = false) {
   ctx.log();
-  ctx.log(begun ? "  Stopped. What is set up so far stays: run autodom setup again to go on, or autodom status to look." : "  Stopped. Nothing was changed.");
+  ctx.log(begun ? "  Stopped. What is set up so far stays: run autodom setup again to go on, or autodom status to look." : `  Stopped. ${ctx.unchanged}`);
   return EXIT.interrupted;
 }
 
@@ -274,7 +305,8 @@ async function choose(o, opts, ctx, found, { old, given }) {
   for (const [kind, title] of KINDS) {
     const all = areas.filter((a) => a.kind === kind);
     const list = opts.lists[kind];
-    const suggested = (a) => found.get(a).present && !["foreign", "unreadable"].includes(found.get(a).state);
+    // An AI tool that only has an old entry of another name is not ticked either.
+    const suggested = (a) => found.get(a).present && !["foreign", "unreadable"].includes(found.get(a).state) && !(found.get(a).state === "none" && found.get(a).others);
     if (list !== undefined) out.push(...(list === "all" ? all.filter((a) => found.get(a).present) : list));
     else if (opts.yes) out.push(...(given ? [] : all.filter(suggested)));
     else if (io.isTTY) {
@@ -294,9 +326,12 @@ async function choose(o, opts, ctx, found, { old, given }) {
   return [...new Set([...out, ...folders(areas, opts)])];
 }
 
+const DAMAGED = (ctx) => `${ctx.record.file} cannot be read: what setup added before is not known`;
+
 const folders = (areas, opts) => (opts.browserDirs.length ? areas.filter((a) => a.kind === "browser" && a.id === "folder") : []);
 
-function hint({ present, state }, kind) {
+function hint({ present, state, others }, kind) {
+  if (state === "none" && others) return `has "${others[0].name}", which starts another AutoDOM`;
   const known = { current: "is set up", old: "starts an old AutoDOM: will be changed", foreign: "has another entry of this name", unreadable: "its settings cannot be read" }[state];
   if (known) return kind === "browser" && state === "old" ? "needs its helper renewed" : known;
   return present ? undefined : "not found on this computer";
@@ -416,6 +451,7 @@ async function status(o, opts, ctx) {
   log("AutoDOM status");
   const there = existsSync(join(ctx.root, "server", "index.js"));
   say(there ? `  In ${ctx.root}` : `  ! AutoDOM is not installed in ${ctx.root}. Run: npm install -g @aswincodes/autodom && autodom setup`);
+  if (ctx.record.isDamaged()) say(`  ! ${DAMAGED(ctx)}`);
   ctx.bridge = await ask(o, opts.port);
   log(`  ${ctx.bridge ? `A server runs on port ${opts.port}` : `No server runs on port ${opts.port} now: it starts with the first AI tool that uses it`}`);
   const results = there ? [] : [{ state: "action" }];
@@ -451,6 +487,7 @@ async function uninstall(o, opts, ctx) {
   const given = opts.all || Object.keys(opts.lists).length > 0;
   if (!io.isTTY && !(given && (opts.yes || opts.dryRun))) throw new Usage("there is no terminal to ask in. Say what to take out, and --yes. For example:\n  autodom uninstall --browsers firefox --clients cursor --yes");
   log("AutoDOM uninstall");
+  if (ctx.record.isDamaged()) say(`  ! ${DAMAGED(ctx)}. Only browsers can be taken out`);
   const wanted = (a) => opts.all || opts.lists[a.kind] === "all" || opts.lists[a.kind]?.includes(a);
   const list = [];
   for (const a of areas) {
@@ -472,14 +509,14 @@ async function uninstall(o, opts, ctx) {
       if (answer === null) return stopped(ctx);
       chosen = answer.map((i) => removable[i]);
       if (!chosen.length) {
-        log("  Nothing was chosen, so nothing was changed.");
+        log(`  Nothing was chosen. ${ctx.unchanged}`);
         return EXIT.ready;
       }
     } else chosen = list;
   }
   for (const x of chosen) {
     if (x.removed.length) {
-      say(`   ${x.area.name}`);
+      say(`   ${titleOf(x.area)}`);
       for (const t of x.removed) say(`     take out of: ${t}`);
     }
   }
@@ -490,7 +527,7 @@ async function uninstall(o, opts, ctx) {
     const yes = await io.prompt.confirm("Take these out?", false);
     if (yes === null) return stopped(ctx);
     if (!yes) {
-      log("  Nothing was changed.");
+      log(`  ${ctx.unchanged}`);
       return EXIT.ready;
     }
   }
@@ -501,18 +538,18 @@ async function uninstall(o, opts, ctx) {
       try {
         const done = x.area.remove(x.c);
         left = done.left;
-        if (done.removed.length) say(`  ✓ ${x.area.name}: taken out`);
+        if (done.removed.length) say(`  ✓ ${titleOf(x.area)}: taken out${done.backups.length ? ` (backup: ${done.backups.join(", ")})` : ""}`);
       } catch (err) {
         if (err?.code === "AUTODOM_TEST_GUARD") throw err;
         error = errorText(err);
       }
     }
     if (error) {
-      say(`  ✗ ${x.area.name}: ${error}`);
+      say(`  ✗ ${titleOf(x.area)}: ${error}`);
       results.push({ state: "failed" });
     }
     for (const l of left) {
-      say(`  ! ${x.area.name}: ${l.target} was left: ${l.why}`);
+      say(`  ! ${titleOf(x.area)}: ${l.target} was left: ${l.why}`);
       results.push({ state: "action" });
     }
   }

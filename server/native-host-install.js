@@ -35,12 +35,13 @@ import {
   lstatSync,
   readFileSync,
   realpathSync,
+  rmdirSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { renameWithRetrySync } from "./app-home.js";
 
 export const HOST_NAME = "com.autodom.bridge";
@@ -399,8 +400,10 @@ function placesOf(places, browser) {
 function ourManifest({ manifest, key }, wrapper, reg) {
   try {
     if (key) {
+      // The key is there, and it names a file called like ours. Its whole path is not compared: reg.exe
+      // prints in the console's code page, which damages a name such as Zoë.
       const value = /REG_SZ\s+(.+?)\s*$/m.exec(String(reg(["query", key, "/ve"]) ?? ""))?.[1];
-      if (value !== manifest) return null;
+      if (value?.split(/[\\/]/).pop() !== basename(manifest)) return null;
     }
     const data = JSON.parse(readFileSync(manifest, "utf8"));
     return data?.name === HOST_NAME && data.path === wrapper ? data : null;
@@ -455,6 +458,8 @@ export function installNativeHost({
   const places = browsers ? helperPlaces(env, place, home) : [];
   guardTest([home, ...targets.manifests, ...places.map((p) => p.manifest)], env, platform === "win32" && !skipsRegistry(env) && reg === runReg);
   let chosen = null; // null: all
+  const added = []; // registry keys that were not ours before
+  let hadKeys = new Set();
   if (browsers) {
     for (const id of browsers) {
       if (!extraDirs.length && !placesOf(places, id).length) {
@@ -463,55 +468,100 @@ export function installNativeHost({
     }
     const wrapper = join(home, wrapperName(platform));
     const old = places.filter((p) => p.browser === NAMED_FOLDERS ? p.there : ourManifest(p, wrapper, reg));
+    hadKeys = new Set(old.map((p) => p.key));
     chosen = new Set([...old, ...browsers.flatMap((id) => placesOf(places, id))]);
     if (!chosen.size && !extraDirs.length) return { wrapper: null, extensionIds: [], registered: [] };
   }
   const kept = keptExtensionIds(targets.manifests, join(home, wrapperName(platform)));
   const ids = [...new Set([DEFAULT_EXTENSION_ID, ...kept, ...extensionIds])];
   const customDirs = [...new Set([...keptBrowserDirs(env, home), ...extraDirs])];
-  const wrapper = writeWrapper(home, serverDir, platform);
-  if (extraDirs.length) writeFileAtomic(join(home, KEPT_DIRS), `${JSON.stringify(customDirs, null, 2)}\n`);
-  const manifest = manifestJson(wrapper, { allowed_origins: ids.map((id) => `chrome-extension://${id}/`) });
-  const firefoxManifest = manifestJson(wrapper, { allowed_extensions: [FIREFOX_EXTENSION_ID] });
-  const registered = [];
-
-  if (platform === "win32") {
-    for (const { manifestPath, keys: all, firefox } of windowsRegistrations(home)) {
-      const keys = chosen && !skipsRegistry(env) ? all.filter((key) => [...chosen].some((p) => p.key === key)) : all;
-      if (!keys.length) continue;
-      if (skipsRegistry(env)) {
-        if (firefox) continue;
-        writeFileAtomic(manifestPath, manifest);
-        registered.push(manifestPath);
-        continue;
-      }
-      writeFileAtomic(manifestPath, firefox ? firefoxManifest : manifest);
-      for (const key of keys) {
-        try {
-          reg(["add", key, "/ve", "/t", "REG_SZ", "/d", manifestPath, "/f"]);
-          registered.push(key);
-        } catch {}
+  // For single browsers it is all or nothing: one that fails must not change the others' helper.
+  const undo = chosen ? remember([join(home, wrapperName(platform)), join(home, KEPT_DIRS), ...targets.manifests, ...[...chosen].map((p) => p.manifest)]) : null;
+  try {
+    return registerHelper();
+  } catch (err) {
+    undo?.();
+    for (const key of added) {
+      try {
+        reg(["delete", key, "/f"]);
+      } catch {
+        // it names a file that is gone: the browser takes it for none
       }
     }
-  } else {
-    const register = (path, text) => {
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileAtomic(path, text);
-      registered.push(path);
-    };
-    if (chosen) {
-      // In the order of the table, whichever was chosen or registered first.
-      for (const p of places.filter((x) => chosen.has(x))) register(p.manifest, p.browser === "firefox" ? firefoxManifest : manifest);
-      for (const dir of extraDirs) if (!registered.includes(manifestIn(dir))) register(manifestIn(dir), manifest);
-      return { wrapper, extensionIds: ids, registered };
-    }
-    for (const browserDir of new Set([...browserDirs(env, place), ...customDirs])) {
-      if (existsSync(browserDir)) register(manifestIn(browserDir), manifest);
-    }
-    const firefoxDir = firefoxHostsDir(env, place);
-    if (firefoxDir) register(join(firefoxDir, `${HOST_NAME}.json`), firefoxManifest);
+    throw err;
   }
-  return { wrapper, extensionIds: ids, registered };
+
+  function registerHelper() {
+    const wrapper = writeWrapper(home, serverDir, platform);
+    if (extraDirs.length) writeFileAtomic(join(home, KEPT_DIRS), `${JSON.stringify(customDirs, null, 2)}\n`);
+    const manifest = manifestJson(wrapper, { allowed_origins: ids.map((id) => `chrome-extension://${id}/`) });
+    const firefoxManifest = manifestJson(wrapper, { allowed_extensions: [FIREFOX_EXTENSION_ID] });
+    const registered = [];
+
+    if (platform === "win32") {
+      for (const { manifestPath, keys: all, firefox } of windowsRegistrations(home)) {
+        const keys = chosen && !skipsRegistry(env) ? all.filter((key) => [...chosen].some((p) => p.key === key)) : all;
+        if (!keys.length) continue;
+        if (skipsRegistry(env)) {
+          if (firefox) continue;
+          writeFileAtomic(manifestPath, manifest);
+          registered.push(manifestPath);
+          continue;
+        }
+        writeFileAtomic(manifestPath, firefox ? firefoxManifest : manifest);
+        for (const key of keys) {
+          try {
+            reg(["add", key, "/ve", "/t", "REG_SZ", "/d", manifestPath, "/f"]);
+            registered.push(key);
+            if (chosen && !hadKeys.has(key)) added.push(key);
+          } catch (err) {
+            if (chosen) throw new Error(`the registry key ${key} could not be written: ${err.message.split("\n")[0]}`);
+          }
+        }
+      }
+    } else {
+      const register = (path, text) => {
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileAtomic(path, text);
+        registered.push(path);
+      };
+      if (chosen) {
+        // In the order of the table, whichever was chosen or registered first.
+        for (const p of places.filter((x) => chosen.has(x))) register(p.manifest, p.browser === "firefox" ? firefoxManifest : manifest);
+        for (const dir of extraDirs) if (!registered.includes(manifestIn(dir))) register(manifestIn(dir), manifest);
+        return { wrapper, extensionIds: ids, registered };
+      }
+      for (const browserDir of new Set([...browserDirs(env, place), ...customDirs])) {
+        if (existsSync(browserDir)) register(manifestIn(browserDir), manifest);
+      }
+      const firefoxDir = firefoxHostsDir(env, place);
+      if (firefoxDir) register(join(firefoxDir, `${HOST_NAME}.json`), firefoxManifest);
+    }
+    return { wrapper, extensionIds: ids, registered };
+  }
+}
+
+// How these files are now; the function it gives puts them back, and takes away what was made since.
+function remember(paths) {
+  const before = [...new Set(paths)].map((path) => {
+    let folder = dirname(path);
+    while (!existsSync(folder)) folder = dirname(folder);
+    return { path, folder, data: existsSync(path) ? readFileSync(path) : null, mode: existsSync(path) ? statSync(path).mode & 0o777 : undefined };
+  });
+  return () => {
+    for (const { path, folder, data, mode } of before) {
+      try {
+        if (data) {
+          if (!data.equals(readFileSync(path))) writeFileAtomic(path, data, mode);
+          continue;
+        }
+        rmSync(path, { force: true });
+        for (let dir = dirname(path); dir !== folder; dir = dirname(dir)) rmdirSync(dir);
+      } catch {
+        // not empty, or not writable: the rest still goes back
+      }
+    }
+  };
 }
 
 // A test that redirects only the browser folders (AUTODOM_BROWSER_DIRS) but

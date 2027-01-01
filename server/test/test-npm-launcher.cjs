@@ -15,6 +15,7 @@
 //   9. An old entry in HOME's `.cursor/mcp.json` and no terminal: `autodom setup --no-wait` names
 //      it and leaves the file's bytes as they were.
 //  10. `autodom setup --clients codex --yes`, `status` and `uninstall`; an unknown command exits 3.
+//  11. `autodom setup` that ends after it made the AutoDOM folder says that it made it.
 //
 // Nothing outside one temporary folder is written: HOME, the app folder, the data folder, the
 // helper's home, the browser folders, TMPDIR (the bridge lock), the npm prefix, cache and
@@ -480,6 +481,14 @@ async function main() {
   const wrong = command("stauts");
   if (wrong.status !== 3 || wrong.stdout) return fail(`autodom stauts exited ${wrong.status} with ${JSON.stringify(wrong.stdout)}`);
   ok(10, "autodom setup --clients, status and uninstall work through the launcher; an unknown command exits 3");
+
+  // 11 ── setup that ends at once, where it has just made the AutoDOM folder, says that it did
+  const fresh = path.join(T, "Fresh");
+  const ended = cp.spawnSync(BIN, ["setup"], { env: { ...SETUP_ENV, AUTODOM_APP_DIR: fresh }, encoding: "utf8", timeout: 60000 });
+  if (ended.status !== 3 || !fs.existsSync(path.join(fresh, "server", "index.js")) || !ended.stdout.includes(`AutoDOM was copied to ${fresh}`) || ended.stdout.includes("Nothing was changed")) {
+    return fail(`autodom setup without a terminal exited ${ended.status}:\n${ended.stdout}${ended.stderr}`);
+  }
+  ok(11, "autodom setup that stops after it made the AutoDOM folder says so");
 
   for (const l of [l1, l2, l3, l4]) {
     const extra = onlyJsonRpc(l);

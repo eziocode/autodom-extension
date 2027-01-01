@@ -1,7 +1,8 @@
 // Changes files that belong to other programs: the settings of MCP clients, and skill files. One way
 // for all of them, so that each is as careful: everything is read and worked out first; then a backup,
 // a temporary file beside the real one (a link stays a link), a look whether the program saved the file
-// meanwhile, and a rename. When one of several files fails, the ones before it are put back.
+// meanwhile, and a rename. When one of several files fails, the ones before it are put back; one that
+// cannot be, because its program saved it again, keeps its backup, and the error names it (`kept`).
 import { randomBytes } from "node:crypto";
 import {
   accessSync, chmodSync, constants, copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync,
@@ -56,7 +57,9 @@ export function readText(file, readFile = readFileSync) {
  * @param {{ file: string, edit: (text: string | null) => string | null, mode?: number, backup?: boolean }[]} changes
  *   edit: the new text for the one there is (null: no file); null removes the file. mode: of a new file.
  *   backup false: what is there is setup's own text
- * @returns {{ file, changed, created, removed?, backup? }[]}
+ * @param {(done: object[]) => void} [options.commit]   called with the result when all is written; when it
+ *   throws, everything is put back
+ * @returns {{ file, changed, created, removed?, backup?, folder? }[]}   folder: the topmost one made for it
  */
 export function changeFiles(
   changes,
@@ -70,6 +73,7 @@ export function changeFiles(
     remove = (p) => rmSync(p, { force: true }),
     stat = statSync,
     now = Date.now,
+    commit = () => {},
   } = {},
 ) {
   const jobs = changes.map(({ file, edit, mode = 0o600, backup = true }) => {
@@ -85,6 +89,7 @@ export function changeFiles(
   guardTest(todo.flatMap((j) => [j.file, j.real]), env, false, "change settings on this machine");
 
   const undo = [];
+  const kept = [];
   const quietly = (fn) => {
     try {
       fn();
@@ -118,25 +123,40 @@ export function changeFiles(
         }
       }
       const made = job.before === null ? mkdirSync(dirname(job.real), { recursive: true }) : undefined;
-      if (made) undo.unshift(() => removeEmpty(dirname(job.real), dirname(made)));
+      if (made) {
+        job.folder = made;
+        undo.unshift(() => removeEmpty(dirname(job.real), dirname(made)));
+      }
       if (job.before !== null && job.after !== null && job.backup) {
         job.copy = writeBackup(job.file, job.real, copyFile, stamp(now));
-        undo.unshift(() => remove(job.copy));
+        undo.unshift(() => job.lost || remove(job.copy));
       }
       put(job, job.after);
-      undo.unshift(() => put({ ...job, before: job.after }, job.before));
+      undo.unshift(() => {
+        try {
+          put({ ...job, before: job.after }, job.before);
+        } catch {
+          job.lost = true;
+          kept.push({ file: job.file, ...(job.copy && { backup: job.copy }) });
+        }
+      });
     }
+    const done = jobs.map(({ file, before, after, copy, folder }) => ({
+      file,
+      changed: after !== before,
+      created: before === null && after !== null,
+      ...(after === null && before !== null && { removed: true }),
+      ...(copy && { backup: copy }),
+      ...(folder && { folder }),
+    }));
+    commit(done);
+    return done;
   } catch (err) {
     undo.forEach(quietly);
-    throw err;
+    if (!kept.length) throw err;
+    const named = kept.map(({ file, backup }) => `${file} could not be put back${backup ? `: how it was before is in ${backup}` : ""}`);
+    throw Object.assign(new Error(`${err.message}. ${named.join(". ")}`), { kept });
   }
-  return jobs.map(({ file, before, after, copy }) => ({
-    file,
-    changed: after !== before,
-    created: before === null && after !== null,
-    ...(after === null && before !== null && { removed: true }),
-    ...(copy && { backup: copy }),
-  }));
 }
 
 /** Removes `dir` and the folders above it while they are empty, up to but not including `end`. */

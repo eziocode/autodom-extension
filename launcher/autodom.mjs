@@ -70,9 +70,11 @@ function warnIfLauncherTooOld() {
 }
 
 // Copy a missing half of ~/AutoDOM from the package. True when the server is there afterwards.
+let justCopied = false; // setup says so when it ends without having changed anything else
 async function prepareApp() {
   try {
-    await B.ensureAppInstalled({ packageRoot: PACKAGE_ROOT, appDir: APP_DIR, launcherVersion: LAUNCHER_VERSION });
+    const made = await B.ensureAppInstalled({ packageRoot: PACKAGE_ROOT, appDir: APP_DIR, launcherVersion: LAUNCHER_VERSION });
+    justCopied = made.server === "created" || made.extension === "created";
   } catch (err) {
     note(`could not prepare ${APP_DIR}: ${err && err.message ? err.message : err}`);
   }
@@ -91,6 +93,7 @@ function runChild(script, args, { forwardSigint, workIn = APP_DIR }) {
       ...process.env,
       AUTODOM_LAUNCHER_PID: String(process.pid),
       AUTODOM_LAUNCHER_VERSION: LAUNCHER_VERSION,
+      ...(justCopied && { AUTODOM_JUST_COPIED: APP_DIR }),
     },
   });
   const forwardSignal = (sig) => {

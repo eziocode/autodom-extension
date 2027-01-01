@@ -3,7 +3,7 @@
 import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -103,19 +103,21 @@ test("other servers and settings stay as they are", posix, () => {
 test("an old entry is pointed to this install, and no second one is added", posix, () => {
   const ctx = context();
   const file = join(ctx.home, ".claude.json");
-  put(file, { mcpServers: { "autodom-edge": { command: "node", args: [OLD, "--port", "9877"], env: { A: "b" } } }, projects: { "/p": { mcpServers: { autodom: { command: "node", args: [OLD] } } } } });
+  put(file, { mcpServers: { autodom: { command: "node", args: [OLD, "--port", "9877"], env: { A: "b" } } }, projects: { "/p": { mcpServers: { autodom: { command: "node", args: [OLD] } } } } });
   const claude = area("client", "claude-code");
   assert.equal(state(claude, ctx), "old");
   assert.deepEqual(claude.plan(ctx).map((p) => p.do), ["change"]);
   claude.apply(ctx);
   const after = data(file);
-  assert.deepEqual(after.mcpServers, { "autodom-edge": { command: "autodom", args: ["--port", "9877"], env: { A: "b" } } });
+  assert.deepEqual(after.mcpServers, { autodom: { command: "autodom", args: ["--port", "9877"], env: { A: "b" } } });
   assert.deepEqual(after.projects["/p"].mcpServers, { autodom: { command: "autodom" } });
   assert.equal(state(claude, ctx), "current");
   const { removed, left } = claude.remove(ctx);
-  assert.deepEqual(removed, [file]);
-  assert.deepEqual(left.map((l) => l.target), [file]);
-  assert.match(left[0].why, /"autodom".*\/p/, "an entry of a project is left and named");
+  assert.deepEqual(removed, [], "it was there before setup: only its target was changed");
+  assert.deepEqual(left.map((l) => l.target), [file, file]);
+  assert.match(left[0].why, /"autodom" was there before[\s\S]*\.autodom-backup-/);
+  assert.match(left[1].why, /"autodom".*\/p/, "an entry of a project is left and named");
+  assert.deepEqual(claude.remove(ctx).left, left, "and once more: it is not forgotten");
 });
 
 test("VS Code reads the file of its user profile: an entry of setup.sh in ~/.vscode does not count", posix, () => {
@@ -161,6 +163,7 @@ test("somebody else's entry of our name is never overwritten without a yes", pos
   ctx.replace.add(keyOf(cursor));
   cursor.apply(ctx);
   assert.deepEqual(data(file).mcpServers.autodom, { command: "autodom" }, "its settings do not stay");
+  assert.match(cursor.remove(ctx).left[0].why, /was there before/);
 });
 
 test("a clone is started by its path, and does not take over npm's entry by itself", posix, () => {
@@ -324,4 +327,115 @@ test("an uninstall finds what was written while the variable was set", posix, ()
   const [{ target: file }] = skill.apply({ ...ctx, env: { ...ctx.env, CLAUDE_CONFIG_DIR: join(ctx.home, "moved") } }).changed;
   assert.deepEqual(skill.remove(ctx).left.map((l) => l.target), [file], "it may be a project's: named, and left");
   assert.ok(existsSync(file));
+});
+
+test("an old entry keeps its own arguments and only what starts AutoDOM changes, also the port alone", posix, () => {
+  const ctx = context();
+  const file = join(ctx.home, ".cursor", "mcp.json");
+  const cursor = area("client", "cursor");
+  const run = (entry, o = {}) => {
+    put(file, { mcpServers: { autodom: entry } });
+    const c = { ...ctx, ...o };
+    const what = cursor.plan(c).map((p) => p.what).join();
+    cursor.apply(c);
+    return { entry: data(file).mcpServers.autodom, what };
+  };
+  const old = run({ command: "node", args: ["--inspect", OLD, "--http", "--token=ghp_secret", "--port", "9877", "more"] });
+  assert.deepEqual(old.entry, { command: "autodom", args: ["--http", "--token=ghp_secret", "--port", "9877", "more"] });
+  assert.match(old.what, /"autodom": from .* to .*--http, --token.*port 9877/);
+  assert.ok(!old.what.includes("ghp_") && !old.what.includes("more\"") , old.what);
+  const asked = { port: 9878, portGiven: true };
+  for (const [entry, want] of [
+    [{ command: "/opt/own/autodom", args: ["--http"] }, { command: "/opt/own/autodom", args: ["--http", "--port", "9878"] }],
+    [{ command: "/opt/own/autodom", args: ["--port=9877", "--http"] }, { command: "/opt/own/autodom", args: ["--port=9878", "--http"] }],
+    [{ command: "npx", args: ["-y", "@aswincodes/autodom"] }, { command: "npx", args: ["-y", "@aswincodes/autodom", "--port", "9878"] }],
+  ]) {
+    const r = run(entry, asked);
+    assert.deepEqual(r.entry, want);
+    assert.match(r.what, /port from \d+ to 9878/);
+  }
+  assert.deepEqual(run({ command: "npx", args: ["-y", "autodom-server", "--http"] }).entry, { command: "autodom", args: ["--http"] });
+  // In a clone the user's own node and its options stay.
+  const clone = { owned: false, launch: { command: "node", args: [join(ctx.root, "server", "index.js")] } };
+  assert.deepEqual(run({ command: "/opt/node/bin/node", args: ["--inspect", OLD, "--http"] }, clone).entry, { command: "/opt/node/bin/node", args: ["--inspect", clone.launch.args[0], "--http"] });
+});
+
+test("an old entry of another name is asked about by itself and left without a yes", posix, () => {
+  const ctx = context();
+  const file = join(ctx.home, ".cursor", "mcp.json");
+  const cursor = area("client", "cursor");
+  const before = { mcpServers: { "autodom-dev": { command: "node", args: [OLD, "--port", "9877"] } } };
+  put(file, before);
+  const seen = cursor.detect(ctx);
+  assert.equal(seen.state, "none");
+  assert.deepEqual(seen.others.map((o) => [o.name, o.port]), [["autodom-dev", 9877]]);
+  cursor.apply(ctx);
+  assert.deepEqual(data(file).mcpServers, { ...before.mcpServers, autodom: { command: "autodom" } });
+  put(file, before);
+  ctx.repoint = new Set([seen.others[0].id]);
+  cursor.apply(ctx);
+  assert.deepEqual(data(file).mcpServers, { "autodom-dev": { command: "autodom", args: ["--port", "9877"] } }, "with a yes it is the one that starts this AutoDOM");
+});
+
+test("when the record cannot be written, every file is as it was", posix, () => {
+  for (const [kind, id, file] of [["client", "cursor", ".cursor/mcp.json"], ["skill", "agents", ".agents/skills/autodom/SKILL.md"]]) {
+    const top = mkdtempSync(join(tmpdir(), "norecord-"));
+    const blocked = join(top, "data");
+    writeFileSync(blocked, "a file where the folder should be");
+    const ctx = context({ record: openRecord(blocked) });
+    if (kind === "client") put(join(ctx.home, file), { mcpServers: {} });
+    const before = readdirSync(ctx.home, { recursive: true });
+    assert.throws(() => area(kind, id).apply(ctx));
+    assert.deepEqual(readdirSync(ctx.home, { recursive: true }), before, `${id}: nothing new, no backup`);
+    if (kind === "client") assert.deepEqual(data(join(ctx.home, file)), { mcpServers: {} });
+  }
+});
+
+test("a note whose file is not read now is kept and its file is named", posix, () => {
+  const ctx = context();
+  const codex = area("client", "codex");
+  const moved = { ...ctx, env: { ...ctx.env, CODEX_HOME: join(ctx.home, "moved") } };
+  const [{ target }] = codex.apply(moved).changed;
+  codex.apply(ctx);
+  put(target, "a = \n");
+  const { removed, left } = codex.remove(ctx);
+  assert.deepEqual(removed, [join(ctx.home, ".codex/config.toml")], "the others go on");
+  assert.deepEqual(left.map((l) => l.target), [target]);
+  assert.match(left[0].why, /line 1/);
+  assert.equal(ctx.record.of(keyOf(codex)).length, 1);
+});
+
+test("only folders that setup made go with the last file, never ones that were there", posix, () => {
+  const ctx = context();
+  const a = area("skill", "agents");
+  mkdirSync(join(ctx.home, ".agents", "skills"), { recursive: true });
+  a.apply(ctx);
+  a.remove(ctx);
+  assert.deepEqual(readdirSync(ctx.home, { recursive: true }).sort(), [".agents", ".agents/skills"]);
+  const codex = area("client", "codex");
+  codex.apply(ctx);
+  codex.remove(ctx);
+  assert.equal(existsSync(join(ctx.home, ".codex")), false, "setup made this one");
+});
+
+test("an uninstall names the backup that it makes", posix, () => {
+  const ctx = context();
+  const file = join(ctx.home, ".cursor", "mcp.json");
+  put(file, { mcpServers: { git: { command: "g" } } });
+  const cursor = area("client", "cursor");
+  cursor.apply(ctx);
+  const { backups } = cursor.remove(ctx);
+  assert.equal(backups.length, 1);
+  assert.ok(data(backups[0]).mcpServers.autodom);
+});
+
+test("an entry that is switched off is not ready", posix, async () => {
+  const ctx = context();
+  put(join(ctx.home, ".codex/config.toml"), '[mcp_servers.autodom]\ncommand = "autodom"\nenabled = false\n');
+  put(join(ctx.home, ".codeium/windsurf/mcp_config.json"), { mcpServers: { autodom: { command: "autodom", disabled: true } } });
+  for (const id of ["codex", "windsurf"]) {
+    const seen = await area("client", id).verify(ctx);
+    assert.equal(seen.state, "action", id);
+    assert.match(seen.text, /switched off/);
+  }
 });

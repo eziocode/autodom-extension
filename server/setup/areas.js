@@ -4,12 +4,13 @@
 //
 //   { kind: "browser" | "client" | "skill", id, name,
 //     detect(ctx)  -> { present, state: "none" | "current" | "old" | "foreign" | "unreadable", detail?,
-//                       ports?: those of the old entries, where an old server may run }
+//                       ports?: those of the old entries, where an old server may run,
+//                       others?: old entries of another name, [{ id, name, scope, port, file }] }
 //     plan(ctx)    -> [{ do: "create" | "change" | "register" | "none", target, what }]
 //     apply(ctx)   -> { changed: [{ target, created, backup? }] }; throws, with everything as it was
 //     guide?(ctx)  -> what the user has to do in the browser, and how to tell that it is done
 //     verify(ctx)  -> { state: "ready" | "action" | "failed", text, fix?: string[] }
-//     remove(ctx)  -> { removed: [target], left: [{ target, why }] } }        ctx.dry: only says it
+//     remove(ctx)  -> { removed: [target], left: [{ target, why }], backups: [file] } }   ctx.dry: only says it
 //
 // old: of an AutoDOM, but of another folder, port or version. foreign: somebody else's under our name.
 //
@@ -18,15 +19,16 @@
 //   launch { command, args } (how a client starts AutoDOM), port, portGiven, name (of the entry),
 //   scope ("user" | "project") and project (its folder) for skills, record (record.js),
 //   picked and replace (sets of keyOf(area): what was ticked, and which foreign entry may go),
+//   repoint (set of the ids in `others` that may start this AutoDOM),
 //   local(path): the path itself; tests of Windows on another system turn its slashes,
 //   has(bin), exists(path), and for browsers what browser-areas.js says.
 import { existsSync, readdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { skillFile } from "../guide.js";
 import { BROWSER_AREAS } from "./browser-areas.js";
 import { changeFiles, readText, removeEmpty } from "./client-files.js";
 import { jetbrains, Unreadable } from "./config-text.js";
-import { aiFile, aiRemoval, canonical, configLocations, entryChange, entryRemoval, launchOn, movedTo, parsePort, readServers, rewritten, runs } from "./ide-configs.js";
+import { aiFile, aiRemoval, canonical, configLocations, describeChange, entryChange, entryRemoval, launchOn, movedTo, parsePort, readServers, rewritten, runs } from "./ide-configs.js";
 
 /** An area's name in the record and in ctx.picked. */
 export const keyOf = (area) => `${area.kind}:${area.id}`;
@@ -38,28 +40,40 @@ const again = (ctx, area) => `autodom setup --${area.kind}s ${area.id}${ctx.name
 // Why a file cannot be used, in words that quote nothing of it.
 const problem = (file, err) => new Error(err instanceof Unreadable ? `${file}: line ${err.line} cannot be read` : `${file}: ${err.code ?? err.message}`);
 
-// What one settings file says about AutoDOM: { file, format, …, servers, mine, state, rewrite: the old
-// entries in it, add: whether ours is missing }.
+const isOff = (s) => s?.value?.enabled === false || s?.value?.disabled === true;
+
+// What one settings file says about AutoDOM: { file, format, …, servers, mine, state, rewrite: the entries
+// that will start this AutoDOM or get another port, others: old ones of another name, add: whether ours
+// is missing, used: the one that starts AutoDOM }.
 function look(ctx, location) {
-  const spot = { ...location, servers: [], mine: null, rewrite: [], add: false };
+  const spot = { ...location, servers: [], mine: null, rewrite: [], others: [], add: false };
   const text = readText(location.file);
   if (text !== null) spot.servers = readServers(location.format, text);
   const kinds = new Map(spot.servers.map((s) => [s, runs(s, { root: ctx.root, platform: ctx.platform })]));
   // A clone does not take over an entry that runs the AutoDOM of npm: it is not old, and not ours.
   const works = (s) => kinds.get(s) === "here" || (kinds.get(s) === "npm" && ctx.owned);
-  const samePort = (s) => !ctx.portGiven || (parsePort(s.args ?? []) ?? 9876) === ctx.port;
+  const portOf = (s) => parsePort(s.args ?? []) ?? 9876;
+  const samePort = (s) => !ctx.portGiven || portOf(s) === ctx.port;
   const own = spot.servers.filter((s) => s.scope === null);
   spot.mine = own.find((s) => s.name === ctx.name) ?? null;
-  const entry = (s, port) => ({ ...location, name: s.name, scope: s.scope, oldCommand: s.command, oldArgs: s.args ?? [], port });
-  const portOf = (s) => (s === spot.mine && ctx.portGiven ? ctx.port : parsePort(s.args ?? []));
-  spot.rewrite = spot.servers.filter((s) => kinds.get(s) === "old" || (s === spot.mine && works(s) && !samePort(s))).map((s) => entry(s, portOf(s)));
+  for (const s of spot.servers) {
+    const old = kinds.get(s) === "old";
+    if (!old && !(s === spot.mine && works(s) && !samePort(s))) continue;
+    const entry = { ...location, id: JSON.stringify([location.file, s.scope, s.name]), name: s.name, scope: s.scope, oldCommand: s.command, oldArgs: s.args ?? [], port: portOf(s), works: !old, askedPort: s === spot.mine && ctx.portGiven ? ctx.port : null };
+    // Of another name, such as autodom-dev: the user's own choice, so it is asked about by itself.
+    if (s.name !== ctx.name) spot.others.push(entry);
+    if (s.name === ctx.name || ctx.repoint?.has(entry.id)) spot.rewrite.push(entry);
+  }
+  const top = spot.rewrite.filter((e) => e.scope === null);
+  const good = own.find((s) => works(s) && samePort(s));
   if (location.legacy) spot.state = spot.rewrite.length ? "old" : "current";
   else if (spot.mine && !works(spot.mine) && kinds.get(spot.mine) !== "old") {
     spot.state = "foreign";
     spot.npm = kinds.get(spot.mine) === "npm";
   } else if (spot.rewrite.length) spot.state = "old";
-  else spot.state = own.some((s) => works(s) && samePort(s)) ? "current" : "none";
-  spot.add = !location.legacy && !spot.mine && !own.some((s) => (works(s) && samePort(s)) || kinds.get(s) === "old");
+  else spot.state = good ? "current" : "none";
+  spot.used = (spot.mine && works(spot.mine) ? spot.mine : good) ?? null;
+  spot.add = !location.legacy && !spot.mine && !good && !top.length;
   return spot;
 }
 
@@ -72,8 +86,8 @@ function clientArea({ id, name, present }) {
   const places = (ctx) => configLocations({ platform: ctx.platform, home: ctx.home, env: ctx.env, readdir: (d) => readdirSync(ctx.local(d)) }).filter((l) => l.client === id).map((l) => ({ ...l, file: ctx.local(l.file) }));
 
   // Every file of the client, read. Throws for one that cannot be read; a legacy one is skipped then.
-  const spots = (ctx, list = places(ctx)) =>
-    list.flatMap((l) => {
+  const spots = (ctx) =>
+    places(ctx).flatMap((l) => {
       try {
         return [look(ctx, l)];
       } catch (err) {
@@ -82,17 +96,25 @@ function clientArea({ id, name, present }) {
       }
     });
 
-  // What has to be done to each file, as changes for client-files.js.
+  // What has to be done to each file, as changes for client-files.js. names: the entries of the user's
+  // own scope that are written; what: the same in words.
   const changes = (ctx, list) =>
     list.flatMap((spot) => {
       const launch = launchOn(ctx.launch, ctx.port);
-      const mine = spot.state === "foreign" || spot.add ? entryChange(spot, { name: ctx.name, launch, replace: spot.state === "foreign" }) : [];
-      const edits = [...spot.rewrite.map((e) => (text) => rewritten(e, text, ctx.launch)), ...mine.slice(0, 1).map((c) => c.edit)];
+      const ours = spot.state === "foreign" || spot.add ? entryChange(spot, { name: ctx.name, launch, replace: spot.state === "foreign" })[0] : null;
+      const edits = [...spot.rewrite.map((e) => (text) => rewritten(e, text, ctx.launch)), ...(ours ? [ours.edit] : [])];
       const ai = aiFile(spot);
-      const used = spot.mine?.name ?? spot.rewrite[0]?.name ?? (spot.add ? ctx.name : null);
+      const used = ours ? ctx.name : (spot.mine?.name ?? spot.rewrite.find((e) => e.scope === null)?.name);
       return [
-        ...(edits.length ? [{ file: spot.file, names: [...new Set([...spot.rewrite.filter((e) => e.scope === null).map((e) => e.name), ...(mine.length ? [ctx.name] : [])])], edit: (text) => edits.reduce((t, edit) => edit(t), text) }] : []),
-        ...(ai && !spot.legacy && used ? [{ file: ai, ai: used, edit: (text) => jetbrains.enable(text, used) }] : []),
+        ...(edits.length
+          ? [{
+              file: spot.file,
+              names: [...spot.rewrite.filter((e) => e.scope === null).map((e) => e.name), ...(ours ? [ctx.name] : [])],
+              what: [...spot.rewrite.map((e) => describeChange(e, ctx.launch)), ...(ours ? [spot.add ? `add "${ctx.name}"` : `replace "${ctx.name}"`] : [])].join("; "),
+              edit: (text) => edits.reduce((t, edit) => edit(t), text),
+            }]
+          : []),
+        ...(ai && !spot.legacy && used ? [{ file: ai, ai: used, what: `let AI Assistant use "${used}"`, edit: (text) => jetbrains.enable(text, used) }] : []),
       ];
     });
 
@@ -127,44 +149,46 @@ function clientArea({ id, name, present }) {
       try {
         const list = spots(ctx);
         const todo = preview(ctx, list).filter((c) => c.do !== "none");
+        const others = list.flatMap((s) => s.others).map(({ id: entry, name: called, scope, port, file }) => ({ id: entry, name: called, scope, port, file }));
         const state = stateOf(list);
+        const more = others.length ? { others } : {};
         if (state === "foreign") {
           const spot = list.find((s) => s.state === "foreign");
-          return { present: here, state, detail: spot.npm ? `"${ctx.name}" in ${spot.file} runs the AutoDOM that npm installed` : `"${ctx.name}" in ${spot.file} runs something else` };
+          return { present: here, state, detail: spot.npm ? `"${ctx.name}" in ${spot.file} runs the AutoDOM that npm installed` : `"${ctx.name}" in ${spot.file} runs something else`, ...more };
         }
-        const ports = list.flatMap((s) => s.rewrite.map((e) => e.port ?? 9876));
-        return { present: here, state: state === "current" && todo.length ? "none" : state, ...(state === "old" && { ports }) };
+        const ports = list.flatMap((s) => s.rewrite.filter((e) => !e.works).map((e) => e.port));
+        return { present: here, state: state === "current" && todo.length ? "none" : state, ...(state === "old" && { ports }), ...more };
       } catch (err) {
         return { present: here, state: "unreadable", detail: err.message };
       }
     },
 
-    plan(ctx) {
-      return preview(ctx, spots(ctx)).map((c) => ({
-        do: c.do,
-        target: c.file,
-        what: c.ai ? `let AI Assistant use "${c.ai}"` : c.do === "create" || !c.names.length ? `add "${ctx.name}"` : `set "${c.names.join('", "')}"`,
-      }));
-    },
+    plan: (ctx) => preview(ctx, spots(ctx)).map((c) => ({ do: c.do, target: c.file, what: c.what })),
 
     apply(ctx) {
       const list = spots(ctx);
       const foreign = list.find((s) => s.state === "foreign");
       if (foreign && !ctx.replace.has(key)) throw new Error(`"${ctx.name}" in ${foreign.file} ${foreign.npm ? "runs the AutoDOM that npm installed" : "runs something else"}. It was left as it is`);
       const todo = changes(ctx, list);
-      const done = changeFiles(todo, { env: ctx.env });
-      done.forEach((d, i) => {
-        if (!d.changed) return;
-        const { ai, names } = todo[i];
-        const text = readText(d.file);
-        if (ai) ctx.record.put(key, { target: d.file, entry: ai, written: `enabled:${jetbrains.enabled(text, ai)}`, created: d.created });
-        else {
-          const format = list.find((s) => s.file === d.file).format;
-          for (const s of readServers(format, text)) {
-            if (s.scope === null && names.includes(s.name)) ctx.record.put(key, { target: d.file, entry: s.name, written: canonical(s.value), created: d.created });
-          }
-        }
-      });
+      // What was written is noted in the same step: without the note the files are put back.
+      const commit = (done) => {
+        const put = done.flatMap((d, i) => {
+          if (!d.changed) return [];
+          const { ai, names } = todo[i];
+          const text = readText(d.file);
+          const more = { target: d.file, created: d.created, backup: d.backup, folder: d.folder };
+          if (ai) return [{ ...more, entry: ai, written: `enabled:${jetbrains.enabled(text, ai)}` }];
+          const spot = list.find((s) => s.file === d.file);
+          return readServers(spot.format, text).filter((s) => s.scope === null && names.includes(s.name)).map((s) => {
+            const was = spot.servers.find((x) => x.scope === null && x.name === s.name);
+            const note = ctx.record.find(key, d.file, s.name);
+            const ours = !was || (note?.kind !== "changed" && ctx.record.wrote(key, d.file, s.name, canonical(was.value)));
+            return { ...more, entry: s.name, written: canonical(s.value), kind: ours ? "added" : "changed" };
+          });
+        });
+        ctx.record.update(key, { put });
+      };
+      const done = changeFiles(todo, { env: ctx.env, commit });
       return { changed: done.filter((d) => d.changed).map(({ file, created, backup }) => ({ target: file, created, ...(backup && { backup }) })) };
     },
 
@@ -183,8 +207,10 @@ function clientArea({ id, name, present }) {
       }
       if (state === "old") return { state: "action", text: "starts another AutoDOM than this one", fix: [again(ctx, area)] };
       if (state === "none" || todo.length) return { state: "action", text: "AutoDOM is not in its settings", fix: [again(ctx, area)] };
-      const off = list.map((s) => aiFile(s)).find((f) => f && existsSync(f) && jetbrains.enabled(readText(f), ctx.name) === false);
-      if (off) return { state: "action", text: "AutoDOM is switched off for AI Assistant", fix: [`Settings → Tools → AI Assistant → MCP Servers → enable ${ctx.name}`] };
+      const off = list.find((s) => isOff(s.used));
+      if (off) return { state: "action", text: "AutoDOM is switched off in its settings", fix: [`Switch "${off.used.name}" on in ${off.file}`] };
+      const noAi = list.find((s) => aiFile(s) && s.used && jetbrains.enabled(readText(aiFile(s)), s.used.name) === false);
+      if (noAi) return { state: "action", text: "AutoDOM is switched off for AI Assistant", fix: [`Settings → Tools → AI Assistant → MCP Servers → enable ${noAi.used.name}`] };
       const { command } = ctx.launch;
       const needed = ctx.owned ? "autodom" : command;
       if (!ctx.has(needed)) {
@@ -196,30 +222,50 @@ function clientArea({ id, name, present }) {
 
     remove(ctx) {
       const notes = ctx.record.of(key);
-      // Also files that setup wrote while a variable moved the settings.
       const now = places(ctx);
       const known = new Set(now.flatMap((l) => [l.file, aiFile(l)]));
-      const format = now.find((l) => !l.legacy && l.format !== "jetbrains-store")?.format;
-      const elsewhere = format ? [...new Set(notes.map((n) => n.target))].filter((f) => !known.has(f)).map((file) => ({ file, format })) : [];
-      const list = spots(ctx, [...now, ...elsewhere]);
-      const removals = [];
       const left = [];
+      const list = spots(ctx);
+      // Files that setup wrote while a variable moved the settings, or of an IDE that is no longer there.
+      const format = now.find((l) => !l.legacy)?.format ?? (id === "jetbrains" ? "jetbrains-store" : null);
+      for (const file of new Set(notes.map((n) => n.target))) {
+        if (known.has(file) || basename(file) === "llm.mcpServers.xml") continue;
+        try {
+          list.push(look(ctx, { client: id, format, file }));
+        } catch (err) {
+          left.push({ target: file, why: problem(file, err).message });
+        }
+      }
+      const removals = [];
+      const gone = []; // notes that are done with
       for (const spot of list) {
-        for (const note of notes.filter((n) => n.target === spot.file)) {
+        const mine = notes.filter((n) => n.target === spot.file);
+        for (const note of mine) {
           const s = spot.servers.find((x) => x.scope === null && x.name === note.entry);
-          if (s && ctx.record.wrote(key, spot.file, s.name, canonical(s.value))) removals.push({ ...entryRemoval(spot, { name: s.name, created: note.created }), name: s.name });
-          else if (s) left.push({ target: spot.file, why: `"${s.name}" was changed after setup added it. Take it out yourself if you no longer want it` });
+          const how = note.backup ? ` How it was: ${note.backup}` : "";
+          if (!s) gone.push(note);
+          else if (note.kind === "changed") left.push({ target: spot.file, why: `"${s.name}" was there before setup, which only changed what it starts. Take it out yourself if you no longer want it.${how}` });
+          else if (!ctx.record.wrote(key, spot.file, s.name, canonical(s.value))) left.push({ target: spot.file, why: `"${s.name}" was changed after setup added it. Take it out yourself if you no longer want it` });
+          else {
+            removals.push({ ...entryRemoval(spot, { name: s.name, created: note.created }), note });
+            gone.push(note);
+          }
         }
         for (const s of spot.servers) {
           const kind = runs(s, { root: ctx.root, platform: ctx.platform });
-          if (!kind || (s.scope === null && notes.some((n) => n.target === spot.file && n.entry === s.name))) continue;
+          if (!kind || (s.scope === null && mine.some((n) => n.entry === s.name))) continue;
           left.push({ target: spot.file, why: `setup did not add "${s.name}"${s.scope === null ? "" : ` for the project ${s.scope}`}. Take it out yourself if you no longer want it` });
         }
         const ai = aiFile(spot);
         for (const note of notes.filter((n) => ai && n.target === ai)) {
-          const now = jetbrains.enabled(readText(ai), note.entry);
-          if (now !== null && ctx.record.wrote(key, ai, note.entry, `enabled:${now}`)) removals.push({ ...aiRemoval(ai, { name: note.entry, created: note.created }), name: note.entry });
-          else if (now !== null) left.push({ target: ai, why: `"${note.entry}" was changed after setup added it` });
+          const on = jetbrains.enabled(readText(ai), note.entry);
+          const stays = spot.servers.some((s) => s.name === note.entry) && !removals.some((r) => r.file === spot.file && r.note.entry === note.entry);
+          if (on === null) gone.push(note);
+          else if (stays) continue; // its server stays, so what it may be used for does too
+          else if (ctx.record.wrote(key, ai, note.entry, `enabled:${on}`)) {
+            removals.push({ ...aiRemoval(ai, { name: note.entry, created: note.created }), note });
+            gone.push(note);
+          } else left.push({ target: ai, why: `"${note.entry}" was changed after setup added it` });
         }
       }
       // Two entries in one file are one change of it.
@@ -227,13 +273,20 @@ function clientArea({ id, name, present }) {
         const mine = removals.filter((r) => r.file === file);
         return { file, edit: (text) => mine.reduce((t, r) => r.edit(t), text) };
       });
+      let backups = [];
       if (!ctx.dry) {
-        changeFiles(files, { env: ctx.env });
-        for (const note of notes) if (!left.some((l) => l.target === note.target && l.why.startsWith(`"${note.entry}"`))) ctx.record.drop(key, note.target, note.entry);
+        const done = changeFiles(files, { env: ctx.env, commit: () => ctx.record.update(key, { drop: gone }) });
+        backups = done.map((d) => d.backup).filter(Boolean);
+        for (const { file } of done.filter((d) => d.removed)) removeMade(file, removals.find((r) => r.file === file).note);
       }
-      return { removed: files.map((f) => f.file), left };
+      return { removed: files.map((f) => f.file), left, backups };
     },
   });
+}
+
+// The folders that setup made for a file that is gone now, as far as they are empty.
+function removeMade(file, note) {
+  if (note.folder) removeEmpty(dirname(file), dirname(note.folder));
 }
 
 const folderOf = (_ctx, locations) => locations.some((l) => !l.legacy && existsSync(dirname(l.file)));
@@ -310,8 +363,10 @@ function skillArea({ id, name, user, moved = null, projectDir, clients, aliases 
       if (covered(ctx) || !file || state === "current") return { changed: [] };
       if (state === "foreign") throw new Error(`${file} is not from AutoDOM. It was left as it is`);
       const text = skillFile();
-      const [done] = changeFiles([{ file, edit: () => text, mode: 0o644, backup: !own }], { env: ctx.env });
-      ctx.record.put(key, { target: file, entry: "SKILL.md", written: text, created: done.created });
+      // One that was there and is not setup's, such as a copy made by hand, stays the user's.
+      const kind = ctx.record.find(key, file)?.kind ?? (state === "old" ? "changed" : "added");
+      const commit = ([d]) => ctx.record.put(key, { target: file, entry: "SKILL.md", written: text, created: d.created, kind, backup: d.backup, folder: d.folder });
+      const [done] = changeFiles([{ file, edit: () => text, mode: 0o644, backup: !own }], { env: ctx.env, commit });
       return { changed: [{ target: file, created: done.created, ...(done.backup && { backup: done.backup }) }] };
     },
 
@@ -331,17 +386,20 @@ function skillArea({ id, name, user, moved = null, projectDir, clients, aliases 
       // Those of other projects, or from while a variable was set, are only named.
       const here = [target({ ...ctx, scope: "user" }), ctx.project && target({ ...ctx, scope: "project" })];
       const others = ctx.scope === "project" ? [] : ctx.record.of(key).filter((n) => !here.includes(n.target) && existsSync(n.target)).map((n) => ({ target: n.target, why: "it is in another folder. Delete it yourself, or run this there" }));
+      const note = file && ctx.record.find(key, file);
+      const stays = (why) => ({ removed: [], left: [...others, { target: file, why }], backups: [] });
       if (!file || state === "none") {
-        if (file && !ctx.dry) ctx.record.drop(key, file, "SKILL.md");
-        return { removed: [], left: others };
+        if (note && !ctx.dry) ctx.record.drop(key, file, "SKILL.md");
+        return { removed: [], left: others, backups: [] };
       }
-      if (!own) return { removed: [], left: [...others, { target: file, why: ctx.record.find(key, file) ? "it was changed after setup wrote it. Delete it yourself if you no longer want it" : "setup did not write it. Delete it yourself if you no longer want it" }] };
+      if (!note) return stays("setup did not write it. Delete it yourself if you no longer want it");
+      if (note.kind === "changed") return stays(`it was there before setup, which only renewed it. Delete it yourself if you no longer want it.${note.backup ? ` How it was: ${note.backup}` : ""}`);
+      if (!own) return stays("it was changed after setup wrote it. Delete it yourself if you no longer want it");
       if (!ctx.dry) {
-        changeFiles([{ file, edit: () => null }], { env: ctx.env });
-        removeEmpty(dirname(file), movedDir(ctx) ?? base(ctx));
-        ctx.record.drop(key, file, "SKILL.md");
+        changeFiles([{ file, edit: () => null }], { env: ctx.env, commit: () => ctx.record.drop(key, file, "SKILL.md") });
+        removeMade(file, note);
       }
-      return { removed: [file], left: others };
+      return { removed: [file], left: others, backups: [] };
     },
   });
 }

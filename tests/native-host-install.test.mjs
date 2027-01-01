@@ -523,14 +523,16 @@ test("Windows finds the helper by the registry: a browser folder is refused with
 
 // ─── Only the browsers that were chosen ──────────────────────
 
-// A registry that remembers, as reg.exe answers.
-function registry() {
+// A registry that remembers, as reg.exe answers. damaged: it prints other letters than ASCII wrong, as
+// reg.exe does in the console's code page. refuse: keys that cannot be written.
+function registry({ damaged = false, refuse = () => false } = {}) {
   const keys = new Map();
   const reg = ([verb, key, ...rest]) => {
+    if (verb === "add" && refuse(key)) throw new Error("access denied");
     if (verb === "add") return void keys.set(key, rest[rest.indexOf("/d") + 1]);
     if (!keys.has(key)) throw new Error("not there");
     if (verb === "delete") return void keys.delete(key);
-    return `\r\n${key}\r\n    (Default)    REG_SZ    ${keys.get(key)}\r\n\r\n`;
+    return `\r\n${key}\r\n    (Default)    REG_SZ    ${damaged ? keys.get(key).replace(/[^\x20-\x7e]/g, "\ufffd") : keys.get(key)}\r\n\r\n`;
   };
   return { keys, reg };
 }
@@ -626,4 +628,50 @@ test("a repair restores the browsers that had the helper and adds none", opts, (
   assert.equal(repairNativeHostIfMissing({ serverDir, env }), "registered");
   assert.equal(readNativeHostRegistration({ env }).serverDir, serverDir);
   assert.equal(existsSync(manifestAt(join(root, "Edge"))), false);
+});
+
+test("Windows: a helper is found also when reg.exe prints the name of the user wrong", opts, (t) => {
+  const { home, serverDir } = homeWith(t, "Zoë");
+  const local = join(home, "Zoë");
+  const { keys, reg } = registry({ damaged: true });
+  const place = { env: { LOCALAPPDATA: local }, home, platform: "win32", reg };
+  installNativeHost({ serverDir, ...place, browsers: ["chrome"] });
+  assert.equal(nativeHostState({ serverDir, browser: "chrome", ...place }).state, "current");
+  installNativeHost({ serverDir, ...place, browsers: [] });
+  assert.equal(keys.size, 1);
+  // A key that names another program's file is not ours.
+  const key = [...keys.keys()][0];
+  keys.set(key, "C:\\other\\host.json");
+  assert.equal(nativeHostState({ serverDir, browser: "chrome", ...place }).state, "none");
+  keys.set(key, join(local, "AutoDOM", "native-host", `${HOST_NAME}.json`));
+  assert.equal(uninstallNativeHost({ ...place, browsers: ["chrome"] }).removed.length, 1);
+});
+
+test("Windows: a key that cannot be written is an error of that browser, and nothing is left of it", opts, (t) => {
+  const { home, serverDir } = homeWith(t);
+  const { keys, reg } = registry({ refuse: (key) => key.includes("Edge") });
+  const place = { env: { LOCALAPPDATA: home }, home, platform: "win32", reg };
+  assert.throws(() => installNativeHost({ serverDir, ...place, browsers: ["edge"] }), /access denied/);
+  assert.equal(existsSync(join(home, "AutoDOM")), false);
+  installNativeHost({ serverDir, ...place, browsers: ["chrome"] });
+  const other = makeServerDir(home, "new", "server");
+  assert.throws(() => installNativeHost({ serverDir: other, ...place, browsers: ["edge"] }), /access denied/);
+  assert.equal(nativeHostState({ serverDir, browser: "chrome", ...place }).state, "current", "Chrome still has the helper it had");
+  assert.equal(keys.size, 1);
+});
+
+test("a folder that cannot be written: the helper is as it was before", opts, (t) => {
+  if (process.getuid() === 0) return;
+  const { home, serverDir } = homeWith(t, ".config/vivaldi");
+  const place = { env: {}, home, platform: "linux" };
+  installNativeHost({ serverDir, ...place, browsers: ["chrome"] });
+  const closed = join(home, ".config/vivaldi");
+  chmodSync(closed, 0o500);
+  const other = makeServerDir(home, "new", "server");
+  try {
+    assert.throws(() => installNativeHost({ serverDir: other, ...place, browsers: ["vivaldi"] }));
+  } finally {
+    chmodSync(closed, 0o700);
+  }
+  assert.equal(nativeHostState({ serverDir, browser: "chrome", ...place }).state, "current");
 });

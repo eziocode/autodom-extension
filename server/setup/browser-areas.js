@@ -196,7 +196,7 @@ function browserArea(browser) {
     },
 
     remove(ctx) {
-      return { removed: uninstallNativeHost({ browsers: [id], dry: ctx.dry === true, ...where(ctx) }).removed, left: [] };
+      return { removed: uninstallNativeHost({ browsers: [id], dry: ctx.dry === true, ...where(ctx) }).removed, left: [], backups: [] };
     },
   });
 }

@@ -278,9 +278,65 @@ function newEntry(format, { command, args }) {
 function withEntry(format, text, { name, scope = null }, old, launch) {
   if (format === "toml-codex") return toml.set(text, name, launch);
   if (format === "jetbrains-store") return jetbrains.setServer(text, name, launch);
-  const value = old ? { ...old.value, command: launch.command, args: launch.args } : newEntry(format, launch);
-  if (!launch.args.length) delete value.args;
-  return json.set(text, [...(scope === null ? [] : ["projects", scope]), keyOf(format), name], value);
+  const path = [...(scope === null ? [] : ["projects", scope]), keyOf(format), name];
+  if (!isObj(old?.value)) return json.set(text, path, newEntry(format, launch));
+  // Only these two: the entry's other fields stay as they are written.
+  const next = json.set(text, [...path, "command"], launch.command);
+  return launch.args.length ? json.set(next, [...path, "args"], launch.args) : json.remove(next, [...path, "args"]);
+}
+
+// Where the arguments for the server itself begin: after its file, or after the name of its npm package.
+function serverAt(tokens) {
+  const file = tokens.findIndex((t) => SERVER_FILE.test(t));
+  return file >= 0 ? file : tokens.findIndex((t) => /^autodom-server(@\S*)?$/i.test(t));
+}
+
+/** `args` with the port `port`, in the place and the form of the one that is there. */
+export function withPort(args, port) {
+  const at = args.findIndex((a) => a === "--port" || a.startsWith("--port="));
+  if (at < 0) return port === DEFAULT_PORT ? [...args] : [...args, "--port", String(port)];
+  return args[at] === "--port" ? [...args.slice(0, at + 1), String(port), ...args.slice(at + 2)] : args.with(at, `--port=${port}`);
+}
+
+// What an entry starts after the change. One that works (entry.works) keeps its command and gets the port
+// that was asked for. An old one starts this AutoDOM with all its arguments for the server; where that is
+// `node <file>`, the user's own node and its options stay too.
+function repointed(entry, launch) {
+  let next = { command: entry.oldCommand, args: entry.oldArgs };
+  if (!entry.works) {
+    const tokens = [entry.oldCommand, ...entry.oldArgs];
+    const at = serverAt(tokens);
+    const rest = tokens.slice(at + 1);
+    const ownNode = launch.command === "node" && at > 0 && SERVER_FILE.test(tokens[at]);
+    next = ownNode ? { command: entry.oldCommand, args: [...entry.oldArgs.slice(0, at - 1), ...launch.args, ...rest] } : { command: launch.command, args: [...launch.args, ...rest] };
+  }
+  return entry.askedPort ? { ...next, args: withPort(next.args, entry.askedPort) } : next;
+}
+
+/**
+ * The change of an old entry in words. Arguments can hold secrets: options are named without their
+ * values, and only the port is shown.
+ */
+export function describeChange(entry, launch) {
+  const before = parsePort(entry.oldArgs) ?? DEFAULT_PORT;
+  const port = entry.askedPort && entry.askedPort !== before ? `port from ${before} to ${entry.askedPort}` : null;
+  if (entry.works) return `"${entry.name}": ${port}`;
+  const tokens = [entry.oldCommand, ...entry.oldArgs];
+  const at = serverAt(tokens);
+  const from = SERVER_FILE.test(tokens[at]) ? `the AutoDOM in ${tokens[at].replace(SERVER_FILE, "")}` : "autodom-server";
+  const to = launch.command === "node" ? "the one here" : "the command autodom";
+  const names = [];
+  let more = 0;
+  const rest = tokens.slice(at + 1);
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === "--port") i++;
+    else if (rest[i].startsWith("--port=")) continue;
+    else if (/^--[A-Za-z]/.test(rest[i])) names.push(rest[i].split("=")[0]);
+    else if (/^-[A-Za-z]$/.test(rest[i])) names.push(rest[i]);
+    else more++;
+  }
+  const keeps = [...names, ...(before !== DEFAULT_PORT && !port ? [`port ${before}`] : []), ...(more ? [`${more} more argument${more === 1 ? "" : "s"}`] : [])];
+  return `"${entry.name}": from ${from} to ${to}${keeps.length ? `, keeps ${keeps.join(", ")}` : ""}${port ? `, ${port}` : ""}`;
 }
 
 function withoutEntry(format, text, name) {
@@ -361,5 +417,5 @@ export function rewritten(entry, text, launch) {
   if (JSON.stringify([now.command, now.args ?? []]) !== JSON.stringify([entry.oldCommand, entry.oldArgs])) {
     throw new Error(`${entry.name} in ${entry.file} changed since it was read`);
   }
-  return withEntry(entry.format, text, entry, now, launchOn(launch, entry.port));
+  return withEntry(entry.format, text, entry, now, repointed(entry, launch));
 }

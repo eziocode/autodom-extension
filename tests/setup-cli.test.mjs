@@ -6,7 +6,7 @@ import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -56,16 +56,16 @@ const link = (id, more) => ({ instanceId: `i-${id}`, label: label(id), ...more }
 // turn (default true). waits: answers to "press Enter when done" in turn; without one it waits for the
 // link. bridge: the status by the clock and the question's number; default: every browser asked for
 // links a second after its page was opened.
-async function run(m, argv, { isTTY = true, tick = {}, yes = [], waits = [], bridge = null, spawned = false, ok = true, published = { published: true, version: "10.1.0" }, worked = true, retired = { ok: true }, lock = null, cwd = m.home, helper } = {}) {
+async function run(m, argv, { isTTY = true, tick = {}, yes = [], waits = [], bridge = null, spawned = false, ok = true, published = { published: true, version: "10.1.0" }, worked = true, retired = { ok: true }, lock = null, cwd = m.home, helper, env = {}, home = m.home } = {}) {
   let clock = 0;
   const lines = [];
   const calls = { run: [], checkbox: [], confirm: [], wait: [], ensure: [], retire: [], published: [], status: 0 };
   const pick = (title) => Object.entries(tick).find(([k]) => title.startsWith(k))?.[1];
   const code = await runFlow({
     argv,
-    env: { PATH: "/nowhere", AUTODOM_HOME: join(m.home, ".autodom"), AUTODOM_APP_DIR: join(m.home, "AutoDOM") },
+    env: { PATH: "/nowhere", AUTODOM_HOME: join(m.home, ".autodom"), AUTODOM_APP_DIR: join(m.home, "AutoDOM"), ...env },
     platform: m.platform,
-    home: m.home,
+    home,
     cwd,
     install: { root: m.root, owned: !m.clone },
     has: m.has,
@@ -433,7 +433,7 @@ test("Firefox: the page at Mozilla, or the news that it is not there; site acces
 function moving() {
   const m = machine({ apps: ["Google Chrome"] });
   put(join(m.home, ".cursor/mcp.json"), { mcpServers: { autodom: { command: "node", args: [OLD] } } });
-  put(join(m.home, ".gemini/settings.json"), { mcpServers: { "autodom-edge": { command: "node", args: [OLD, "--port", "9877"] } } });
+  put(join(m.home, ".gemini/settings.json"), { mcpServers: { autodom: { command: "node", args: [OLD, "--port", "9877"] } } });
   return m;
 }
 const oldServer = (root = "/old/clone") => (_t, _port, c) => ({ install: { kind: "clone", root }, browsers: c.wait.length ? [link("chrome")] : [] });
@@ -444,7 +444,7 @@ test("old entries are ticked and changed with a backup; their servers are asked 
   assert.equal(r.code, 0, r.text);
   assert.match(r.calls.checkbox[1].items.find((i) => i.label === "Cursor").hint, /old AutoDOM/);
   assert.deepEqual(data(join(m.home, ".cursor/mcp.json")).mcpServers.autodom, { command: "autodom" });
-  assert.deepEqual(data(join(m.home, ".gemini/settings.json")).mcpServers, { "autodom-edge": { command: "autodom", args: ["--port", "9877"] } });
+  assert.deepEqual(data(join(m.home, ".gemini/settings.json")).mcpServers, { autodom: { command: "autodom", args: ["--port", "9877"] } });
   assert.equal(readdirSync(join(m.home, ".cursor")).filter((f) => f.includes(".autodom-backup-")).length, 1);
   assert.deepEqual(r.calls.retire, [9876, 9877]);
   has(r, "backup: ~/.cursor/mcp.json.autodom-backup-", "The old AutoDOM server on port 9877 will stop once nothing is using it", "Remove the AutoDOM you loaded from the old folder");
@@ -740,4 +740,90 @@ test("when Claude Code's skill file is somebody else's, Cursor gets one of its o
   assert.equal(r.code, 2);
   assert.equal(readFileSync(join(project, ".claude/skills/autodom/SKILL.md"), "utf8"), "mine");
   assert.ok(existsSync(join(project, ".cursor/skills/autodom/SKILL.md")));
+});
+
+// ─── After the first review ──────────────────────────────────
+
+test("an old entry of another name: asked about by itself, not ticked, left with --yes", opts, async () => {
+  const m = machine();
+  const file = join(m.home, ".cursor/mcp.json");
+  const before = { mcpServers: { "autodom-dev": { command: "node", args: [OLD, "--port", "9877"] } } };
+  put(file, before);
+  const yes = await run(m, ...YES("--clients", "cursor"));
+  assert.equal(yes.code, 0, yes.text);
+  assert.deepEqual(data(file).mcpServers["autodom-dev"], before.mcpServers["autodom-dev"]);
+  has(yes, '"autodom-dev" in ~/.cursor/mcp.json starts the AutoDOM of another folder. It is left as it is');
+  put(file, before);
+  const asked = await run(m, [], { tick: { ...NONE, AI: ["Cursor"] }, yes: [true, true], bridge: oldServer() });
+  assert.equal(asked.calls.checkbox[1].items.find((i) => i.label === "Cursor").checked, false);
+  assert.match(asked.calls.checkbox[1].items.find((i) => i.label === "Cursor").hint, /autodom-dev/);
+  assert.match(asked.calls.confirm[0], /"autodom-dev".*Let it start this one\?/);
+  assert.deepEqual(data(file).mcpServers, { "autodom-dev": { command: "autodom", args: ["--port", "9877"] } });
+  assert.deepEqual(asked.calls.retire, [9876, 9877]);
+});
+
+test("a setup that selects no AI tool does not ask an old server to stop", opts, async () => {
+  const r = await run(machine(), ...YES("--browsers", "chrome", "--no-wait").map((x, i) => (i ? { ...x, bridge: oldServer() } : x)));
+  assert.deepEqual(r.calls.retire, []);
+  hasNot(r, "asked to stop");
+});
+
+test("a damaged setup.json is mentioned by setup, status and uninstall", opts, async () => {
+  const m = machine();
+  const file = join(m.home, ".autodom/setup.json");
+  for (const argv of [["--status"], ["--uninstall", "--all", "--yes"], ["--clients", "codex", "--yes"]]) {
+    put(file, "{ damaged");
+    has(await run(m, argv, { isTTY: false }), "~/.autodom/setup.json cannot be read");
+  }
+});
+
+test("when the AutoDOM folder was just made, that is what it says", opts, async () => {
+  const m = machine();
+  const env = { AUTODOM_JUST_COPIED: m.root };
+  for (const [argv, o] of [[[], { isTTY: false }], [[], { tick: NONE }], [[], { tick: { Browsers: null } }], [["--clients", "codex", "--browsers", "none", "--skills", "none"], { yes: [false] }]]) {
+    const r = await run(m, argv, { ...o, env });
+    has(r, /Nothing else was changed: AutoDOM was copied to .*AutoDOM/);
+    hasNot(r, "Nothing was changed.");
+  }
+});
+
+test("the home folder is shown as ~, also through a link and with a double slash", opts, async () => {
+  const m = machine();
+  const link = `${m.home}-link`;
+  symlinkSync(m.home, link);
+  for (const home of [link, m.home.replace("/setup-", "//setup-"), `${m.home}/`]) {
+    const r = await run(m, ["--clients", "cursor", "--browsers", "chrome", "--dry-run"], { isTTY: false, home });
+    has(r, "new file: ~/.cursor/mcp.json");
+    hasNot(r, m.home);
+  }
+});
+
+test("a skill file is named as one, and a failure with its snippet is printed once", opts, async () => {
+  const m = machine();
+  put(join(m.home, ".codex/config.toml"), "a = \n");
+  const r = await run(m, ...YES("--clients", "claude-code,codex", "--skills", "claude-code"));
+  has(r, "✓ Claude Code: starts AutoDOM", "✓ Claude Code, skill file: has the skill file");
+  assert.equal(r.text.split("[mcp_servers.autodom]").length, 2, r.text);
+  const dry = await run(m, ["--clients", "codex", "--dry-run"], { isTTY: false });
+  assert.equal(dry.text.split("[mcp_servers.autodom]").length, 2, "a dry run has no result: it says it itself");
+});
+
+test("uninstall leaves an entry that was there before setup, and names the backups", opts, async () => {
+  const m = machine();
+  const file = join(m.home, ".cursor/mcp.json");
+  put(file, { mcpServers: { autodom: { command: "node", args: [OLD] } } });
+  put(join(m.home, ".gemini/settings.json"), { theme: "x" });
+  await run(m, ...YES("--clients", "cursor,gemini"));
+  const r = await run(m, ["--uninstall", "--all", "--yes"], { isTTY: false });
+  assert.equal(r.code, 2);
+  has(r, /Cursor: ~\/\.cursor\/mcp\.json was left: "autodom" was there before setup.*How it was: ~\/\.cursor\/mcp\.json\.autodom-backup-/, /Gemini CLI: taken out \(backup: ~\/\.gemini\/settings\.json\.autodom-backup-/);
+  assert.deepEqual(data(file).mcpServers.autodom, { command: "autodom" });
+});
+
+test("the summary says what an old entry will start, without the values of its options", opts, async () => {
+  const m = machine();
+  put(join(m.home, ".cursor/mcp.json"), { mcpServers: { autodom: { command: "node", args: [OLD, "--token", "ghp_secret", "--port", "9877"] } } });
+  const r = await run(m, ["--clients", "cursor", "--dry-run"], { isTTY: false });
+  has(r, '"autodom": from the AutoDOM in /src/autodom-extension to the command autodom, keeps --token, port 9877, 1 more argument');
+  hasNot(r, "ghp_");
 });

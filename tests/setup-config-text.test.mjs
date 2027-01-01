@@ -132,3 +132,16 @@ test("JetBrains: a store that cannot be read is named by its line only", () => {
   assert.equal(line(() => jetbrains.setServer(`<html>${SECRET}</html>`, "autodom", entry)), 1);
   assert.equal(line(() => jetbrains.setServer(STORE.replace(/value="\[/, "value='["), "autodom", entry)), 4);
 });
+
+test("JetBrains: other entries keep every character, big numbers and odd escapes too", () => {
+  const other = '{&quot;name&quot;:&quot;x&quot;,&quot;n&quot;:12345678901234567890, &quot;f&quot;:1.0,&quot;q&quot;:&quot;it&apos;s&#33;&quot;}';
+  const text = `<application>\n  <component name="McpToolsStoreService">\n    <option name="servers" value="[${other}]" />\n  </component>\n</application>\n`;
+  const added = jetbrains.setServer(text, "autodom", entry);
+  assert.ok(added.includes(`[${other},{`), added);
+  assert.equal(jetbrains.removeServer(added, "autodom"), text);
+  const again = jetbrains.setServer(added, "autodom", { command: "autodom", args: ["--port", "9"] });
+  assert.ok(again.includes(other));
+  assert.deepEqual(jetbrains.servers(again)[1].value.transport.args, ["--port", "9"]);
+  const first = jetbrains.setServer(text.replace(`[${other}]`, "[]"), "autodom", entry);
+  assert.deepEqual(jetbrains.servers(first).length, 1);
+});

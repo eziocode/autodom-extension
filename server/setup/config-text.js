@@ -24,7 +24,7 @@ const MAX_DEPTH = 500;
 
 // The places of everything in a strict JSON text: { type: "object", start, end, members: [{ key, at,
 // value }] }, or "array" with items, or "other". JSON.parse gives the values but not the places.
-function scanJson(text) {
+function scanJson(text, root = "{") {
   let i = text.startsWith("\uFEFF") ? 1 : 0;
   const fail = () => {
     throw new Unreadable(lineAt(text, i));
@@ -87,11 +87,11 @@ function scanJson(text) {
     return open === "{" ? { type: "object", start, end: i, members: list } : { type: "array", start, end: i, items: list };
   };
   space();
-  if (text[i] !== "{") fail();
-  const root = value(0);
+  if (text[i] !== root) fail();
+  const node = value(0);
   space();
   if (i !== text.length) fail();
-  return root;
+  return node;
 }
 
 const member = (node, key) => node.members.findLast((m) => m.key === key); // JSON.parse takes the last one too
@@ -294,7 +294,8 @@ function scanToml(text) {
     const m = token.exec(text);
     if (!m) fail();
     i = token.lastIndex;
-    return { token: m[0] }; // neither a string nor a list: nothing that setup reads
+    if (m[0] === "true" || m[0] === "false") return m[0] === "true";
+    return { token: m[0] }; // a number or a date: nothing that setup reads
   };
   const tables = [];
   const top = { path: [], start: i, end: i, keys: [] };
@@ -390,14 +391,15 @@ export const toml = {
       const n = before.indexOf("\n", at);
       return n < 0 ? before.length : before[n - 1] === "\r" ? n - 1 : n;
     };
+    const same = (key, v) => JSON.stringify(key.value) === JSON.stringify(v); // then it stays as it is written
     if (oldCommand) {
-      edits.push([oldCommand.from, oldCommand.to, tomlValue(command)]);
+      if (!same(oldCommand, command)) edits.push([oldCommand.from, oldCommand.to, tomlValue(command)]);
       if (argsLine) edits.push([lineEnd(oldCommand.to), lineEnd(oldCommand.to), argsLine]);
     } else {
       const at = lineEnd(table.start);
       edits.push([at, at, `${eol}${indent}command = ${tomlValue(command)}${argsLine}`]);
     }
-    if (oldArgs && args.length) edits.push([oldArgs.from, oldArgs.to, tomlValue(args)]);
+    if (oldArgs && args.length) same(oldArgs, args) || edits.push([oldArgs.from, oldArgs.to, tomlValue(args)]);
     else if (oldArgs) edits.push([before.lastIndexOf("\n", oldArgs.at) + 1, Math.min(before.length, before.indexOf("\n", oldArgs.to) + 1 || before.length), ""]);
     return edits.sort((a, b) => b[0] - a[0]).reduce((t, [from, to, s]) => t.slice(0, from) + s + t.slice(to), before);
   },
@@ -430,15 +432,23 @@ const LIST = "McpApplicationServerCommands";
 const STORE_OPTION = /<option\s+name="servers"\s+value="([^"]*)"\s*\/>/;
 const BLOCK = /[ \t]*<McpServerConfigurationProperties>[\s\S]*?<\/McpServerConfigurationProperties>[ \t]*(?:\r?\n)?/g;
 
-const decodeXml = (text) =>
-  text
-    .replace(/&#(\d+);/g, (_m, n) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_m, n) => String.fromCodePoint(Number.parseInt(n, 16)))
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&");
+const NAMED = { quot: '"', apos: "'", lt: "<", gt: ">", amp: "&" };
+
+// An attribute's text, and for each of its characters (and the end) the place in `raw`, so that one part
+// can be changed and every other character stays as it is written.
+function decodeXml(raw) {
+  let text = "";
+  const at = [];
+  const token = /&(?:#(\d+)|#x([0-9a-fA-F]+)|(quot|apos|lt|gt|amp));|[\s\S]/g;
+  for (let m = token.exec(raw); m; m = token.exec(raw)) {
+    const code = m[1] ? Number(m[1]) : m[2] ? Number.parseInt(m[2], 16) : null;
+    const piece = code !== null ? (code <= 0x10ffff ? String.fromCodePoint(code) : "\uFFFD") : m[3] ? NAMED[m[3]] : m[0];
+    for (let k = 0; k < piece.length; k++) at.push(m.index);
+    text += piece;
+  }
+  at.push(raw.length);
+  return { text, at };
+}
 const encodeXml = (text) => text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 // The component's place: { start, open: end of its first tag, body: start of its last tag, closed }.
@@ -474,49 +484,64 @@ function inComponent(text, name, lines, attrs = "") {
   return `${text.slice(0, at)}${at === end ? eol : ""}${whole}${text.slice(at)}`;
 }
 
+// The list of servers: { items: [{ value, start, end }] with their places in `json.text`, … }, or null when
+// there is none. Throws for one that is written in another way than JetBrains does.
 function store(text) {
-  if (isBlank(text)) return { list: [], match: null };
+  if (isBlank(text)) return null;
   const c = component(text, STORE);
   const m = c && !c.closed ? STORE_OPTION.exec(text.slice(c.open, c.body)) : null;
   if (!m) {
-    // Written in another way than JetBrains does: a second list beside it would not help.
     const odd = c && /\bname=["']servers["']/.exec(text.slice(c.open, c.body));
-    if (odd) throw new Unreadable(lineAt(text, c.open + odd.index));
-    return { list: [], match: null };
+    if (odd) throw new Unreadable(lineAt(text, c.open + odd.index)); // a second list beside it would not help
+    return null;
   }
-  const at = c.open + m.index;
-  let list;
+  const line = lineAt(text, c.open + m.index);
+  const from = c.open + m.index + m[0].indexOf('value="') + 'value="'.length;
+  const decoded = decodeXml(m[1]);
+  if (!decoded.text.trim()) return { items: [], from, to: from + m[1].length, empty: true };
   try {
-    list = JSON.parse(decodeXml(m[1]) || "[]");
+    const list = scanJson(decoded.text, "[");
+    const items = list.items.map((n) => ({ value: JSON.parse(decoded.text.slice(n.start, n.end)), start: n.start, end: n.end }));
+    return { items, decoded, end: list.end - 1, from, to: from + m[1].length };
   } catch {
-    throw new Unreadable(lineAt(text, at));
+    throw new Unreadable(line);
   }
-  if (!Array.isArray(list)) throw new Unreadable(lineAt(text, at));
-  return { list, match: { at, end: at + m[0].length } };
 }
 
-const option = (list) => `<option name="servers" value="${encodeXml(JSON.stringify(list))}" />`;
+// The text with the characters from `start` to `end` of the decoded list replaced.
+const inStore = (text, { decoded, from }, start, end, next) => text.slice(0, from + decoded.at[start]) + encodeXml(next) + text.slice(from + decoded.at[end]);
+const named = (name) => (i) => isObj(i.value) && i.value.name === name;
+
 const blocksOf = (text) => [...(text ?? "").matchAll(BLOCK)];
 const isFor = (name) => (m) => m[0].includes(`<option name="name" value="${encodeXml(name)}" />`);
 
 export const jetbrains = {
   /** [{ name, value }] */
-  servers: (text) => store(text).list.filter((s) => isObj(s) && typeof s.name === "string").map((value) => ({ name: value.name, value })),
+  servers: (text) => (store(text)?.items ?? []).filter((i) => isObj(i.value) && typeof i.value.name === "string").map(({ value }) => ({ name: value.name, value })),
 
   setServer(text, name, { command, args = [] }) {
-    const { list, match } = store(text);
-    const at = list.findIndex((s) => isObj(s) && s.name === name);
-    const old = at < 0 ? {} : list[at];
-    const entry = { ...old, name, transport: { ...(isObj(old.transport) ? old.transport : {}), type: "stdio", command, args } };
-    if (at >= 0 && JSON.stringify(entry) === JSON.stringify(old)) return text;
-    const next = at < 0 ? [...list, entry] : list.with(at, entry);
-    return match ? text.slice(0, match.at) + option(next) + text.slice(match.end) : inComponent(text, STORE, [option(next)]);
+    const list = store(text);
+    const old = list?.items.find(named(name));
+    if (old) {
+      const before = list.decoded.text.slice(old.start, old.end);
+      let after = isObj(old.value.transport) ? before : json.set(before, ["transport"], { type: "stdio" });
+      for (const [key, value] of [["type", "stdio"], ["command", command], ["args", args]]) after = json.set(after, ["transport", key], value);
+      return after === before ? text : inStore(text, list, old.start, old.end, after);
+    }
+    const entry = JSON.stringify({ name, transport: { type: "stdio", command, args } });
+    if (!list) return inComponent(text, STORE, [`<option name="servers" value="${encodeXml(`[${entry}]`)}" />`]);
+    if (list.empty) return text.slice(0, list.from) + encodeXml(`[${entry}]`) + text.slice(list.to);
+    const last = list.items.at(-1);
+    return last ? inStore(text, list, last.end, last.end, `,${entry}`) : inStore(text, list, list.end, list.end, entry);
   },
 
   removeServer(text, name) {
-    const { list, match } = store(text);
-    const next = list.filter((s) => !(isObj(s) && s.name === name));
-    return match && next.length < list.length ? text.slice(0, match.at) + option(next) + text.slice(match.end) : text;
+    const list = store(text);
+    const at = list?.items.findIndex(named(name)) ?? -1;
+    if (at < 0) return text;
+    const { items } = list;
+    const [start, end] = at > 0 ? [items[at - 1].end, items[at].end] : [items[0].start, items[1]?.start ?? items[0].end];
+    return inStore(text, list, start, end, "");
   },
 
   /** true or false as AI Assistant's list says, null when the server is not in it. */

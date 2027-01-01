@@ -3,11 +3,13 @@
 import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, utimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { changeFiles } from "../server/setup/client-files.js";
 import { openRecord } from "../server/setup/record.js";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const posix = { skip: process.platform === "win32" };
 const dir = () => mkdtempSync(join(tmpdir(), "files-"));
@@ -31,7 +33,7 @@ test("a change keeps the file's mode and makes a backup; no change writes nothin
 
 test("a missing file is made with its folders, for the user alone, without a backup", posix, () => {
   const file = join(dir(), "x", "y", "a.json");
-  assert.deepEqual(changeFiles([{ file, edit: (t) => (assert.equal(t, null), "new") }]), [{ file, changed: true, created: true }]);
+  assert.deepEqual(changeFiles([{ file, edit: (t) => (assert.equal(t, null), "new") }]), [{ file, changed: true, created: true, folder: join(file, "..", "..") }]);
   assert.equal(statSync(file).mode & 0o777, 0o600);
   assert.deepEqual(changeFiles([{ file, edit: to(null) }]), [{ file, changed: true, created: false, removed: true }]);
   assert.equal(existsSync(file), false);
@@ -123,4 +125,67 @@ test("a damaged record counts as none and is kept beside the new one", posix, ()
   record.put("x", { target: "/f", entry: "e", written: "w", created: false });
   assert.equal(readdirSync(d).filter((f) => f.startsWith("setup.json.damaged-")).length, 1);
   assert.equal(openRecord(d).of("x").length, 1);
+});
+
+test("text that is not UTF-8 is refused, with its line", posix, () => {
+  const file = join(dir(), "a");
+  writeFileSync(file, Buffer.from([0x61, 0x0a, 0xff, 0xfe]));
+  assert.throws(() => changeFiles([{ file, edit: to("x") }]), (err) => err.line === 2);
+  assert.deepEqual([...readFileSync(file)], [0x61, 0x0a, 0xff, 0xfe]);
+});
+
+test("when a file cannot be put back its backup stays and is named", posix, () => {
+  const d = dir();
+  const [a, b] = [join(d, "a"), join(d, "b")];
+  writeFileSync(a, "A");
+  writeFileSync(b, "B");
+  // While the second fails, the client saves the first: putting it back would lose that.
+  const rename = (from, dest) => {
+    if (dest !== b) return renameSync(from, dest);
+    writeFileSync(a, "theirs");
+    throw new Error("disk full");
+  };
+  const err = (() => { try { changeFiles([a, b].map((file) => ({ file, edit: to("x") })), { rename }); } catch (e) { return e; } return null; })();
+  assert.match(err.message, /disk full/);
+  assert.equal(readFileSync(a, "utf8"), "theirs");
+  assert.equal(err.kept.length, 1);
+  assert.equal(err.kept[0].file, a);
+  assert.equal(readFileSync(err.kept[0].backup, "utf8"), "A");
+  assert.ok(err.message.includes(err.kept[0].backup), err.message);
+  assert.equal(readdirSync(d).length, 3, "the backup of b, which did not change, is gone");
+});
+
+test("what is done after the writes counts: when it fails the files are put back", posix, () => {
+  const d = dir();
+  const file = join(d, "a");
+  writeFileSync(file, "A");
+  assert.throws(() => changeFiles([{ file, edit: to("B") }], { commit: () => { throw new Error("no record"); } }), /no record/);
+  assert.deepEqual([readFileSync(file, "utf8"), readdirSync(d)], ["A", ["a"]]);
+});
+
+test("two setups at once keep each other's notes, and a lock that was left behind does not block", posix, async () => {
+  const d = join(dir(), "data");
+  const mine = openRecord(d);
+  const theirs = openRecord(d);
+  const item = (target) => ({ target, entry: "e", written: "w", created: false });
+  mine.put("x", item("/1"));
+  theirs.put("x", item("/2"));
+  theirs.put("y", item("/3"));
+  mine.drop("x", "/1", "e");
+  assert.deepEqual([openRecord(d).of("x").map((i) => i.target), openRecord(d).of("y").length], [["/2"], 1]);
+
+  const module = fileURLToPath(new URL("../server/setup/record.js", import.meta.url));
+  const code = `import(process.argv[1]).then(({ openRecord }) => { const r = openRecord(process.argv[2]); for (let i = 0; i < 20; i++) r.put("z", { target: process.argv[3] + i, entry: "e", written: "w", created: false }); });`;
+  const codes = await Promise.all(["a", "b", "c"].map((n) => new Promise((done) => spawn(process.execPath, ["-e", code, module, d, n], { stdio: "inherit" }).once("exit", done))));
+  assert.deepEqual(codes, [0, 0, 0]);
+  assert.equal(openRecord(d).of("z").length, 60);
+
+  const lock = join(d, "setup.json.lock");
+  writeFileSync(lock, "");
+  const long = new Date(Date.now() - 60000);
+  utimesSync(lock, long, long);
+  mine.put("x", item("/4"));
+  assert.equal(existsSync(lock), false);
+  writeFileSync(lock, "");
+  assert.throws(() => openRecord(d, process.env, { waitMs: 50 }).put("x", item("/5")), /another setup/);
 });
