@@ -28,6 +28,7 @@ import {
   browserDirs,
   hostHome,
   installNativeHost,
+  nativeHostState,
   nativeHostTargets,
   parseWrapper,
   readNativeHostRegistration,
@@ -138,6 +139,9 @@ test("repair never throws", opts, (t) => {
   const { root, env } = sandbox(t, { browsers: ["Chrome"] });
   const empty = join(root, "empty", "server");
   mkdirSync(empty, { recursive: true });
+  const gone = makeServerDir(root, "gone", "server");
+  installNativeHost({ serverDir: gone, env });
+  rmSync(gone, { recursive: true });
   assert.equal(repairNativeHostIfMissing({ serverDir: empty, env }), "failed");
 });
 
@@ -515,4 +519,159 @@ test("Windows finds the helper by the registry: a browser folder is refused with
   const reg = () => {};
   const env = { ...process.env, AUTODOM_NATIVE_HOST_HOME: join(root, "host") };
   assert.throws(() => installNativeHost({ serverDir: makeServerDir(root, "server"), env, platform: "win32", reg, browserDirs: [root] }), /registry/);
+});
+
+// ─── Only the browsers that were chosen ──────────────────────
+
+// A registry that remembers, as reg.exe answers. damaged: it prints other letters than ASCII wrong, as
+// reg.exe does in the console's code page. refuse: keys that cannot be written.
+function registry({ damaged = false, refuse = () => false } = {}) {
+  const keys = new Map();
+  const reg = ([verb, key, ...rest]) => {
+    if (verb === "add" && refuse(key)) throw new Error("access denied");
+    if (verb === "add") return void keys.set(key, rest[rest.indexOf("/d") + 1]);
+    if (!keys.has(key)) throw new Error("not there");
+    if (verb === "delete") return void keys.delete(key);
+    return `\r\n${key}\r\n    (Default)    REG_SZ    ${damaged ? keys.get(key).replace(/[^\x20-\x7e]/g, "\ufffd") : keys.get(key)}\r\n\r\n`;
+  };
+  return { keys, reg };
+}
+
+test("chosen browsers are registered, the others are not, and those from before stay", opts, (t) => {
+  const { home, serverDir } = homeWith(t);
+  const mac = join(home, "Library", "Application Support");
+  for (const d of ["Google/Chrome", "Google/Chrome Beta", "Microsoft Edge", "Vivaldi", "Firefox"]) mkdirSync(join(mac, d), { recursive: true });
+  const place = { env: {}, home, platform: "darwin" };
+  const at = (d) => join(mac, d, "NativeMessagingHosts", `${HOST_NAME}.json`);
+  assert.deepEqual(installNativeHost({ serverDir, ...place, browsers: [] }), { wrapper: null, extensionIds: [], registered: [] });
+  assert.equal(existsSync(hostHome({}, place)), false, "nothing to register: nothing is written");
+  assert.deepEqual(installNativeHost({ serverDir, ...place, browsers: ["chrome"] }).registered, [at("Google/Chrome"), at("Google/Chrome Beta")], "one id is for its other channels too");
+  assert.deepEqual(installNativeHost({ serverDir, ...place, browsers: ["firefox"] }).registered, [at("Google/Chrome"), at("Google/Chrome Beta"), at("Mozilla")]);
+  const other = makeServerDir(home, "new", "server");
+  assert.equal(installNativeHost({ serverDir: other, ...place, browsers: [] }).registered.length, 3, "an update renews them all");
+  assert.equal(existsSync(at("Microsoft Edge")) || existsSync(at("Vivaldi")), false);
+
+  const state = (browser, dir = other) => nativeHostState({ serverDir: dir, browser, ...place }).state;
+  assert.deepEqual(["chrome", "edge", "firefox"].map((b) => state(b)), ["current", "none", "current"]);
+  assert.equal(state("chrome", serverDir), "old", "it runs another folder's");
+  rmSync(at("Google/Chrome Beta"));
+  assert.equal(state("chrome"), "old", "one channel is missing");
+
+  assert.deepEqual(uninstallNativeHost({ ...place, browsers: ["chrome"] }).removed, [at("Google/Chrome")]);
+  assert.ok(existsSync(hostHome({}, place)), "Firefox still uses the wrapper");
+  assert.deepEqual(uninstallNativeHost({ ...place, browsers: ["firefox"] }).removed, [at("Mozilla")]);
+  assert.equal(existsSync(hostHome({}, place)), false, "the last one takes it along");
+});
+
+test("a chosen browser that was never started gets the folder it will look in", opts, (t) => {
+  for (const [platform, chrome, firefox] of [
+    ["darwin", "Library/Application Support/Google/Chrome/NativeMessagingHosts", "Library/Application Support/Mozilla/NativeMessagingHosts"],
+    ["linux", ".config/google-chrome/NativeMessagingHosts", ".mozilla/native-messaging-hosts"],
+  ]) {
+    const { home, serverDir } = homeWith(t);
+    const { registered } = installNativeHost({ serverDir, env: {}, home, platform, browsers: ["chrome", "firefox"] });
+    assert.deepEqual(registered, [chrome, firefox].map((d) => join(home, d, `${HOST_NAME}.json`)));
+  }
+});
+
+test("a browser whose folder is not known is refused, unless its folder is named", opts, (t) => {
+  const { home, serverDir } = homeWith(t);
+  const place = { env: {}, home, platform: "linux" };
+  assert.throws(() => installNativeHost({ serverDir, ...place, browsers: ["ulaa"] }), /--browser-dir/);
+  const own = join(home, "ulaa-data");
+  mkdirSync(own);
+  assert.deepEqual(installNativeHost({ serverDir, ...place, browsers: ["ulaa"], browserDirs: [own] }).registered, [manifestAt(own)]);
+  assert.equal(nativeHostState({ serverDir, browser: "folder", ...place }).state, "current");
+  assert.deepEqual(uninstallNativeHost({ ...place, browsers: ["folder"] }).removed, [manifestAt(own)]);
+  assert.equal(existsSync(hostHome({}, place)), false);
+});
+
+test("somebody else's manifest is not taken for a registration of ours", opts, (t) => {
+  const { home, serverDir } = homeWith(t);
+  const place = { env: {}, home, platform: "linux" };
+  const file = join(home, ".config", "vivaldi", "NativeMessagingHosts", `${HOST_NAME}.json`);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ name: HOST_NAME, path: "/elsewhere/native-host.sh" }));
+  assert.deepEqual(installNativeHost({ serverDir, ...place, browsers: [] }).registered, []);
+  assert.deepEqual(uninstallNativeHost({ ...place, browsers: ["vivaldi"] }).removed, []);
+  assert.ok(existsSync(file));
+});
+
+test("Windows: one key for a chosen browser, and the wrapper goes with the last", opts, (t) => {
+  const { home, serverDir } = homeWith(t);
+  const { keys, reg } = registry();
+  const place = { env: { LOCALAPPDATA: home }, home, platform: "win32", reg };
+  const key = (b) => `HKCU\\Software\\${b}\\NativeMessagingHosts\\${HOST_NAME}`;
+  installNativeHost({ serverDir, ...place, browsers: ["chrome"] });
+  assert.deepEqual([...keys.keys()], [key("Google\\Chrome")]);
+  installNativeHost({ serverDir, ...place, browsers: ["firefox"] });
+  installNativeHost({ serverDir, ...place, browsers: [] });
+  assert.deepEqual([...keys.keys()].sort(), [key("Google\\Chrome"), key("Mozilla")]);
+  assert.deepEqual(["chrome", "edge", "firefox"].map((browser) => nativeHostState({ serverDir, browser, ...place }).state), ["current", "none", "current"]);
+  assert.deepEqual(uninstallNativeHost({ ...place, browsers: ["chrome"] }).removed, [key("Google\\Chrome")]);
+  assert.ok(existsSync(join(home, "AutoDOM", "native-host")));
+  uninstallNativeHost({ ...place, browsers: ["firefox"] });
+  assert.equal(keys.size, 0);
+  assert.equal(existsSync(join(home, "AutoDOM", "native-host")), false);
+  assert.throws(() => installNativeHost({ serverDir, ...place, browsers: ["arc"] }), /Arc|arc/);
+});
+
+test("a repair restores the browsers that had the helper and adds none", opts, (t) => {
+  const { root, env } = sandbox(t, { browsers: ["Chrome", "Edge"] });
+  const gone = makeServerDir(root, "gone", "server");
+  const serverDir = makeServerDir(root, "server");
+  assert.equal(repairNativeHostIfMissing({ serverDir, env }), "none");
+  assert.deepEqual(readdirSync(root).sort(), ["Chrome", "Edge", "gone", "server"], "nothing is written");
+  installNativeHost({ serverDir: gone, env });
+  rmSync(manifestAt(join(root, "Edge")));
+  rmSync(gone, { recursive: true });
+  assert.equal(repairNativeHostIfMissing({ serverDir, env }), "registered");
+  assert.equal(readNativeHostRegistration({ env }).serverDir, serverDir);
+  assert.equal(existsSync(manifestAt(join(root, "Edge"))), false);
+});
+
+test("Windows: a helper is found also when reg.exe prints the name of the user wrong", opts, (t) => {
+  const { home, serverDir } = homeWith(t, "Zoë");
+  const local = join(home, "Zoë");
+  const { keys, reg } = registry({ damaged: true });
+  const place = { env: { LOCALAPPDATA: local }, home, platform: "win32", reg };
+  installNativeHost({ serverDir, ...place, browsers: ["chrome"] });
+  assert.equal(nativeHostState({ serverDir, browser: "chrome", ...place }).state, "current");
+  installNativeHost({ serverDir, ...place, browsers: [] });
+  assert.equal(keys.size, 1);
+  // A key that names another program's file is not ours.
+  const key = [...keys.keys()][0];
+  keys.set(key, "C:\\other\\host.json");
+  assert.equal(nativeHostState({ serverDir, browser: "chrome", ...place }).state, "none");
+  keys.set(key, join(local, "AutoDOM", "native-host", `${HOST_NAME}.json`));
+  assert.equal(uninstallNativeHost({ ...place, browsers: ["chrome"] }).removed.length, 1);
+});
+
+test("Windows: a key that cannot be written is an error of that browser, and nothing is left of it", opts, (t) => {
+  const { home, serverDir } = homeWith(t);
+  const { keys, reg } = registry({ refuse: (key) => key.includes("Edge") });
+  const place = { env: { LOCALAPPDATA: home }, home, platform: "win32", reg };
+  assert.throws(() => installNativeHost({ serverDir, ...place, browsers: ["edge"] }), /access denied/);
+  assert.equal(existsSync(join(home, "AutoDOM")), false);
+  installNativeHost({ serverDir, ...place, browsers: ["chrome"] });
+  const other = makeServerDir(home, "new", "server");
+  assert.throws(() => installNativeHost({ serverDir: other, ...place, browsers: ["edge"] }), /access denied/);
+  assert.equal(nativeHostState({ serverDir, browser: "chrome", ...place }).state, "current", "Chrome still has the helper it had");
+  assert.equal(keys.size, 1);
+});
+
+test("a folder that cannot be written: the helper is as it was before", opts, (t) => {
+  if (process.getuid() === 0) return;
+  const { home, serverDir } = homeWith(t, ".config/vivaldi");
+  const place = { env: {}, home, platform: "linux" };
+  installNativeHost({ serverDir, ...place, browsers: ["chrome"] });
+  const closed = join(home, ".config/vivaldi");
+  chmodSync(closed, 0o500);
+  const other = makeServerDir(home, "new", "server");
+  try {
+    assert.throws(() => installNativeHost({ serverDir: other, ...place, browsers: ["vivaldi"] }));
+  } finally {
+    chmodSync(closed, 0o700);
+  }
+  assert.equal(nativeHostState({ serverDir, browser: "chrome", ...place }).state, "current");
 });

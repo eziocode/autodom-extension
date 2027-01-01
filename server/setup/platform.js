@@ -18,11 +18,13 @@ export const FIREFOX_ADDON_MIN = "10.0.1";
 // of the extensions page (Firefox, which has no such page); addonApi: says which version is on it. macApp: the app name under /Applications
 // (and for `open -a`); winPath: the executable under %LOCALAPPDATA%, %ProgramFiles% or
 // %ProgramFiles(x86)%; winExe: its name, tried on PATH when it is in none of those; linuxBins:
-// the commands that start it, first found wins.
+// the commands that start it, first found wins. label: what the browser calls itself once it is linked
+// (the server adds " 2" to a second one); noBrand: it may not say a name of its own at all.
 export const BROWSERS = [
   {
     id: "chrome",
     name: "Google Chrome",
+    label: /^(Google )?Chrome$/i,
     macApp: "Google Chrome",
     winPath: "Google\\Chrome\\Application\\chrome.exe",
     winExe: "chrome.exe",
@@ -31,6 +33,7 @@ export const BROWSERS = [
   {
     id: "edge",
     name: "Microsoft Edge",
+    label: /^(Microsoft )?Edge$/i,
     macApp: "Microsoft Edge",
     winPath: "Microsoft\\Edge\\Application\\msedge.exe",
     winExe: "msedge.exe",
@@ -39,6 +42,7 @@ export const BROWSERS = [
   {
     id: "brave",
     name: "Brave",
+    label: /^Brave/i,
     macApp: "Brave Browser",
     winPath: "BraveSoftware\\Brave-Browser\\Application\\brave.exe",
     winExe: "brave.exe",
@@ -47,6 +51,8 @@ export const BROWSERS = [
   {
     id: "ulaa",
     name: "Ulaa",
+    label: /^Ulaa$/i,
+    noBrand: true,
     macApp: "Ulaa",
     winPath: "Zoho\\Ulaa\\Application\\ulaa.exe",
     winExe: "ulaa.exe",
@@ -55,6 +61,7 @@ export const BROWSERS = [
   {
     id: "vivaldi",
     name: "Vivaldi",
+    label: /^Vivaldi$/i,
     macApp: "Vivaldi",
     winPath: "Vivaldi\\Application\\vivaldi.exe",
     winExe: "vivaldi.exe",
@@ -63,14 +70,16 @@ export const BROWSERS = [
   {
     id: "chromium",
     name: "Chromium",
+    label: /^Chromium$/i,
     macApp: "Chromium",
     winPath: "Chromium\\Application\\chrome.exe",
     linuxBins: ["chromium", "chromium-browser"],
   },
-  { id: "arc", name: "Arc", macApp: "Arc" },
+  { id: "arc", name: "Arc", label: /^Arc$/i, noBrand: true, macApp: "Arc" },
   {
     id: "firefox",
     name: "Firefox",
+    label: /^Firefox$/i,
     macApp: "Firefox",
     winPath: "Mozilla Firefox\\firefox.exe",
     winExe: "firefox.exe",

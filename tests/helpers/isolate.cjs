@@ -31,8 +31,10 @@ const caches = { darwin: path.join(os.homedir(), "Library", "Caches"), win32: pr
 process.env.PLAYWRIGHT_BROWSERS_PATH ||= path.join(caches[process.platform] || process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "ms-playwright");
 
 // AUTODOM_TEST_* are switches a person sets for a test; the rest would lead to their own AutoDOM.
+// Nor may a variable that moves a client's settings lead to the real ones.
+const MOVES = ["JETBRAINS_CONFIG_DIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "COPILOT_HOME"];
 for (const key of Object.keys(process.env)) {
-  if ((key.startsWith("AUTODOM_") && !key.startsWith("AUTODOM_TEST_")) || key === "JETBRAINS_CONFIG_DIR") delete process.env[key];
+  if ((key.startsWith("AUTODOM_") && !key.startsWith("AUTODOM_TEST_")) || MOVES.includes(key)) delete process.env[key];
 }
 Object.assign(process.env, {
   HOME: box.home,

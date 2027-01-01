@@ -76,6 +76,9 @@ the adapter.
 - `networkRules(tabId, rules)`: told the rules of a tab before they apply; an error when the browser cannot
   do one, or a note for the reply. `whyNotType(resourceType)`: why requests cannot be picked by that type
   (Firefox: XHR and Fetch).
+- `aboutAddon()` (Firefox only): `{ install, siteAccess }` for the `KEEPALIVE`'s `browser`, sent again when a
+  permission changes. `install` is `management.getSelf()`'s `installType`: `development` is a temporary
+  add-on, anything else an installed one.
 - `siteAccess()`, `someAccess()`, `toolRefusal(tool, address, params, status)`, `pageComes(tabId,
   …)`, `isRefusal(error)`, `watchScripts(tabId)`, `closedFrame(tabId, open)`: may AutoDOM work on all or some
   websites, why a tool cannot run on that page, whether a refused page was only still on its way (and now

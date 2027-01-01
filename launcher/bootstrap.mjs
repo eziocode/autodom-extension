@@ -18,15 +18,23 @@ export { launcherTooOld } from "../server/app-home.js";
 
 const writeNote = (line) => process.stderr.write(`${line}\n`);
 
-/** What the command line asks for; anything unrecognised goes to the server untouched. */
+// Commands that setup/cli.js takes as a flag, so that an older launcher reaches them too:
+// `autodom setup --status`.
+const SETUP_COMMANDS = { revoke: "--revoke", status: "--status", doctor: "--status", uninstall: "--uninstall" };
+
+/**
+ * What the command line asks for. Flags that are not the launcher's go to the server untouched; a
+ * first word that is no command is "unknown", so that a typing error does not start a server.
+ */
 export function resolveCommand(argv) {
   const args = Array.isArray(argv) ? argv : [];
   const first = args[0];
   if (first === "setup") return { kind: "setup", args: args.slice(1) };
-  if (first === "revoke") return { kind: "setup", args: ["--revoke", ...args.slice(1)] };
+  if (Object.hasOwn(SETUP_COMMANDS, String(first))) return { kind: "setup", args: [SETUP_COMMANDS[first], ...args.slice(1)] };
   if (first === "--postinstall") return { kind: "postinstall", args: args.slice(1) };
   if (first === "--version" || first === "-v") return { kind: "version", args: args.slice(1) };
   if (first === "--help" || first === "-h") return { kind: "help", args: args.slice(1) };
+  if (first !== undefined && first !== "" && !String(first).startsWith("-")) return { kind: "unknown", args: [...args] };
   return { kind: "server", args: [...args] };
 }
 

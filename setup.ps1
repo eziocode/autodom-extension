@@ -1,416 +1,141 @@
-# ══════════════════════════════════════════════════════════════
-#  AutoDOM — Windows One-Click Setup (PowerShell)
-#  Mirrors setup.sh: installs server deps, kills stale listeners,
-#  configures every IDE it can detect, and prints next steps for
-#  loading the browser extension.
+# AutoDOM from a clone or a share bundle (Windows): installs what the server needs, tests that it
+# starts, and then asks what to set up, as `autodom setup` does (server/setup). An npm install needs no
+# script: npm install -g @aswincodes/autodom, then autodom setup
 #
-#  Run from an elevated *or* normal PowerShell:
-#      powershell -ExecutionPolicy Bypass -File .\setup.ps1
-#      .\setup.ps1 -Name autodom-firefox -Port 9877
-# ══════════════════════════════════════════════════════════════
+#   powershell -ExecutionPolicy Bypass -File .\setup.ps1
 
-[CmdletBinding()]
+# PositionalBinding off: or --browsers would be taken for the name.
+[CmdletBinding(PositionalBinding = $false)]
 param(
-    [string]$Name = "autodom",
-    [int]$Port = 9876,
+    [string]$Name,
+    [int]$Port = 0,
+    [string]$ExtensionId,
+    [switch]$CompanyPolicy,
     [switch]$NoAutoUpdate,
-    [string]$ExtensionId = "kpjdffgogiajnkajnjneiboaincnaokf",
-    [switch]$Help
+    [switch]$Help,
+    # Everything else goes to setup itself, such as --browsers chrome,firefox --yes
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [object[]]$Rest = @()
 )
 
 $ErrorActionPreference = "Stop"
 
-# AutoDOM's published extension ID. The default for $ExtensionId above is
-# the canonical signed-release ID, baked into extension/manifest.json.
-# Override only when running a self-signed fork.
+function Write-Ok($msg)   { Write-Host "[OK] $msg" -ForegroundColor Green }
+function Write-Warn($msg) { Write-Host "[!]  $msg" -ForegroundColor Yellow }
+function Write-Fail($msg) { Write-Host "[X]  $msg" -ForegroundColor Red }
 
-function Write-Step($msg)    { Write-Host "[*] $msg" -ForegroundColor Cyan }
-function Write-Ok($msg)      { Write-Host "  [OK] $msg" -ForegroundColor Green }
-function Write-Warn($msg)    { Write-Host "  [!]  $msg" -ForegroundColor Yellow }
-function Write-Fail($msg)    { Write-Host "  [X]  $msg" -ForegroundColor Red }
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
+$ServerDir = Join-Path $ScriptDir "server"
+$TestPort = 9876
+$PolicyId = "kpjdffgogiajnkajnjneiboaincnaokf" # of every official release
+$Setup = Join-Path $ServerDir "setup\cli.js"
+
+# PowerShell makes a list of chrome,firefox: setup wants it with the comma again.
+$SetupArgs = @($Rest | ForEach-Object { if ($_ -is [array]) { $_ -join "," } else { "$_" } })
+# --port and --extension-id are needed here too.
+for ($i = 0; $i -lt $SetupArgs.Count; $i++) {
+    $option, $value = $SetupArgs[$i] -split "=", 2
+    if ($null -eq $value -and $i + 1 -lt $SetupArgs.Count) { $value = $SetupArgs[$i + 1] }
+    if ($option -eq "--port" -and $value -match '^\d{1,5}$' -and $Port -eq 0) { $TestPort = [int]$value }
+    if ($option -eq "--extension-id" -and $value -match '^[a-p]{32}$') { $PolicyId = $value }
+}
+if ($Name) { $SetupArgs += @("--name", $Name) }
+if ($Port -ne 0) { $SetupArgs += @("--port", "$Port"); $TestPort = $Port }
+if ($ExtensionId) {
+    if ($ExtensionId -notmatch '^[a-p]{32}$') {
+        Write-Fail "Invalid extension ID '$ExtensionId': it has 32 letters from a to p"
+        exit 3
+    }
+    $SetupArgs += @("--extension-id", $ExtensionId)
+    $PolicyId = $ExtensionId
+}
+if ($NoAutoUpdate) { Write-Warn "-NoAutoUpdate does nothing any more. The browser policy is only installed with -CompanyPolicy." }
+
+if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+    Write-Fail "Node.js not found. Install v20.19+, v22.12+ or v23+ from https://nodejs.org"
+    exit 1
+}
+$parts = (& node -v).TrimStart('v').Split('.')
+$major = [int]$parts[0]
+$minor = [int]$parts[1]
+if (-not (($major -eq 20 -and $minor -ge 19) -or ($major -eq 22 -and $minor -ge 12) -or $major -ge 23)) {
+    Write-Fail "Node.js v20.19+, v22.12+ or v23+ is needed (found $(& node -v))"
+    exit 1
+}
 
 if ($Help) {
-    @"
-Usage: setup.ps1 [-Name <server-name>] [-Port <port>]
-                 [-NoAutoUpdate] [-ExtensionId <32-char-id>]
+    Write-Host @"
+Usage: powershell -ExecutionPolicy Bypass -File .\setup.ps1 [-Name <name>] [-Port <port>] [-ExtensionId <id>] [-CompanyPolicy] [options of setup]
 
-Examples:
-  .\setup.ps1
-  .\setup.ps1 -Name autodom-firefox -Port 9877
-  .\setup.ps1 -Name autodom-edge     -Port 9878
+Installs the server's packages, tests the server, then asks which browsers, AI tools and
+skill files to set up.
 
-Options:
-  -Name   MCP server name registered with each IDE (default: autodom)
-  -Port   WebSocket port for this browser target  (default: 9876)
-  -NoAutoUpdate  Skip the policy that installs and updates the extension
-  -ExtensionId   Extension ID of a fork that you signed yourself
-  -Help   Show this help
+  -CompanyPolicy   also install the extension by browser policy, for this whole computer. Asks
+                   for administrator rights. Chrome and Edge, best-effort Brave; Arc/Ulaa and
+                   other browsers need the steps that setup shows.
+  -NoAutoUpdate    does nothing any more: the policy is only installed with -CompanyPolicy
+
+Everything else goes to setup itself:
+
 "@
-    exit 0
+    & node $Setup --help
+    exit $LASTEXITCODE
 }
 
-if ($Port -lt 1024 -or $Port -gt 65535) {
-    Write-Fail "Port must be between 1024 and 65535 (got $Port)"
-    exit 1
-}
-if ($Name -notmatch '^[A-Za-z0-9._-]+$') {
-    Write-Fail "Name may only contain letters, numbers, dot, underscore, dash"
-    exit 1
-}
-
-$ScriptDir   = Split-Path -Parent $MyInvocation.MyCommand.Definition
-$ServerDir   = Join-Path $ScriptDir "server"
-$ExtDir      = Join-Path $ScriptDir "extension"
-$ServerPath  = Join-Path $ServerDir "index.js"
-$DefaultPort = 9876
-
-if (-not (Test-Path $ServerPath)) {
-    Write-Fail "server/index.js not found at $ServerPath"
-    exit 1
-}
-
-Write-Host ""
-Write-Host "================================================" -ForegroundColor Cyan
-Write-Host "  AutoDOM Setup (Windows)" -ForegroundColor White
-Write-Host "================================================" -ForegroundColor Cyan
-Write-Host "  Server name : $Name"   -ForegroundColor White
-Write-Host "  WS port     : $Port"   -ForegroundColor White
-Write-Host ""
-
-# ── 1. Node.js check ─────────────────────────────────────────
-Write-Step "Checking Node.js..."
-$node = Get-Command node -ErrorAction SilentlyContinue
-if (-not $node) {
-    Write-Fail "Node.js not found. Install v20.19+, v22.12+, or v23+ from https://nodejs.org"
-    exit 1
-}
-$nodeVer = (& node -v).TrimStart('v')
-$nodeParts = $nodeVer.Split('.')
-$majorVer = [int]$nodeParts[0]
-$minorVer = [int]$nodeParts[1]
-$supportedNode = (($majorVer -eq 20 -and $minorVer -ge 19) -or
-                  ($majorVer -eq 22 -and $minorVer -ge 12) -or
-                  $majorVer -ge 23)
-if (-not $supportedNode) {
-    Write-Fail "Node.js v20.19+, v22.12+, or v23+ required (found v$nodeVer)"
-    exit 1
-}
-Write-Ok "node v$nodeVer"
-
-# ── 2. Kill stale listeners on the target port ───────────────
-Write-Step "Cleaning up stale listeners on port $Port..."
-$killed = 0
-$foreignHolder = $false
-try {
-    $conns = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
-    foreach ($c in $conns) {
-        # Identify the holder before signalling it. Killing an unrelated
-        # user process that happens to own the port is far worse than
-        # letting AutoDOM fall back to proxy mode.
-        $cmdLine = ""
-        try {
-            $procInfo = Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)" -ErrorAction Stop
-            $cmdLine = "$($procInfo.CommandLine)"
-        } catch { }
-        if ($cmdLine -like "*autodom*index.js*" -or $cmdLine -like "*autodom*cli.js*") {
-            try {
-                Stop-Process -Id $c.OwningProcess -Force -ErrorAction Stop
-                $killed++
-            } catch { }
-        } else {
-            $foreignHolder = $true
-            Write-Warn "Port $Port held by PID $($c.OwningProcess) — not killing it; AutoDOM will use proxy mode"
-        }
+# These only show or take out: nothing is installed for them.
+if ($SetupArgs | Where-Object { @("--dry-run", "--status", "--uninstall") -contains $_ }) {
+    if ($CompanyPolicy) {
+        Write-Fail "-CompanyPolicy does not go with --dry-run, --status or --uninstall"
+        exit 3
     }
-} catch { }
-# Only clear the lock file once the holder is actually gone: deleting a
-# live primary's lock file strands its auth token and every secondary
-# then fails the proxy handshake.
-if (-not $foreignHolder) {
-    $stillListening = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
-    if (-not $stillListening) {
-        $lockFile = Join-Path $env:TEMP "autodom-bridge-$Port.json"
-        Remove-Item $lockFile -Force -ErrorAction SilentlyContinue
-    }
+    & node $Setup @SetupArgs
+    exit $LASTEXITCODE
 }
-if ($killed -gt 0) { Write-Ok "Killed $killed stale process(es)" }
-else                { Write-Ok "No stale listeners found" }
 
-# ── 3. npm install ───────────────────────────────────────────
-Write-Step "Installing server dependencies..."
+# Before anything is installed: are the options right, and is there a terminal to ask in, or --yes?
+& node $Setup --check @SetupArgs
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# What a program writes to stderr must not stop the script: the exit codes decide.
+$ErrorActionPreference = "Continue"
+
+Write-Host "Installing the server's packages..."
 Push-Location $ServerDir
-try {
-    & npm install --silent 2>&1 | Out-Null
-    Write-Ok "Dependencies installed"
-} catch {
-    Write-Fail "npm install failed: $_"
-    Pop-Location
-    exit 1
-}
-
-# ── 4. Verify critical deps ──────────────────────────────────
-Write-Step "Verifying critical dependencies..."
-$missing = @()
-foreach ($dep in @("@modelcontextprotocol/server","@modelcontextprotocol/client","@modelcontextprotocol/node","ws","zod")) {
-    $depDir = Join-Path $ServerDir "node_modules\$dep"
-    if (-not (Test-Path $depDir)) {
-        $missing += $dep
-        Write-Fail "$dep not found in node_modules"
-    } else {
-        $verJson = Get-Content (Join-Path $depDir "package.json") -Raw | ConvertFrom-Json
-        Write-Ok "$dep@$($verJson.version)"
-    }
-}
-if ($missing.Count -gt 0) {
-    Write-Warn "Retrying with clean install..."
-    Remove-Item -Recurse -Force (Join-Path $ServerDir "node_modules") -ErrorAction SilentlyContinue
-    & npm install --silent 2>&1 | Out-Null
-    foreach ($dep in $missing) {
-        if (-not (Test-Path (Join-Path $ServerDir "node_modules\$dep"))) {
-            Write-Fail "$dep still missing — check network and retry"
-            Pop-Location
-            exit 1
-        }
-    }
-    Write-Ok "All dependencies resolved"
-}
+$npmOutput = & npm install --silent --no-audit --no-fund 2>&1
+$npmCode = $LASTEXITCODE
 Pop-Location
-
-# ── 5. Verify server starts ──────────────────────────────────
-# A real MCP handshake, not a grep of the startup banner. The banner
-# also appears when the instance never became primary.
-Write-Step "Verifying server..."
-$selfTest = Join-Path $ScriptDir "scripts\mcp-selftest.mjs"
-$selfTestArgs = @($selfTest, $ServerPath, "--port", "$Port", "--timeout", "20000")
-if (-not $foreignHolder) { $selfTestArgs += @("--expect-role", "primary") }
-$verifyOut = ""
-try {
-    $verifyOut = & node @selfTestArgs 2>&1
-} catch {
-    $verifyOut = "$_"
-}
-if ($LASTEXITCODE -ne 0) {
-    Write-Fail "Server failed MCP handshake verification"
-    Write-Host $verifyOut
+if ($npmCode -ne 0) {
+    Write-Fail "npm install failed in $ServerDir"
+    $npmOutput | ForEach-Object { Write-Host "$_" }
     exit 1
 }
-Write-Ok "Server verified on port $Port"
+Write-Ok "Packages installed"
 
-# ── 6. Configure IDEs ────────────────────────────────────────
-Write-Step "Configuring IDEs..."
-$Configured = 0
-
-function Build-McpEntry($schema) {
-    $args = @($ServerPath)
-    if ($Port -ne $DefaultPort) { $args += @("--port","$Port") }
-    if ($schema -eq "copilot") {
-        return @{ type = "stdio"; command = "node"; args = $args }
-    } else {
-        return @{ command = "node"; args = $args }
-    }
+# A real MCP handshake. Another AutoDOM server may hold the port: this one joins it, which is fine.
+Write-Host "Testing the server..."
+$testOutput = & node (Join-Path $ScriptDir "scripts\mcp-selftest.mjs") (Join-Path $ServerDir "index.js") --port "$TestPort" --timeout 20000 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail "The server does not answer"
+    $testOutput | ForEach-Object { Write-Host "$_" }
+    exit 1
 }
+Write-Ok "The server answers on port $TestPort"
 
-function Upsert-JsonServer($file, $rootKey, $schema) {
+if ($CompanyPolicy) {
+    $installer = Join-Path $ScriptDir "enterprise\install.ps1"
+    Write-Host "Installing the browser policy. Windows asks for administrator rights."
     try {
-        $cfg = @{}
-        if (Test-Path $file) {
-            $raw = Get-Content $file -Raw
-            if ($raw.Trim()) {
-                $cfg = $raw | ConvertFrom-Json -AsHashtable
-                if (-not $cfg) { $cfg = @{} }
-            }
-        }
-        if (-not $cfg.ContainsKey($rootKey) -or -not ($cfg[$rootKey] -is [hashtable])) {
-            $cfg[$rootKey] = @{}
-        }
-        $cfg[$rootKey][$Name] = Build-McpEntry $schema
-        $dir = Split-Path -Parent $file
-        if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
-        $cfg | ConvertTo-Json -Depth 10 | Set-Content -Path $file -Encoding UTF8
-        return $true
+        $policyProcess = Start-Process powershell.exe `
+            -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$installer`"", '-ExtensionId', $PolicyId) `
+            -Verb RunAs -Wait -PassThru -ErrorAction Stop
+        if ($policyProcess.ExitCode -ne 0) { throw "enterprise\install.ps1 exited with code $($policyProcess.ExitCode)" }
+        Write-Ok "Policy files installed. Restart the browser, then look for ExtensionSettings on its policy page"
     } catch {
-        Write-Warn "Could not update $file — $_"
-        return $false
-    }
-}
-
-# VS Code (user-level mcp.json)
-$vscodeFile = Join-Path $env:USERPROFILE ".vscode\mcp.json"
-if (Test-Path (Split-Path -Parent $vscodeFile)) {
-    if (Upsert-JsonServer $vscodeFile "mcpServers" "standard") {
-        Write-Ok "VS Code ($Name)"
-        $Configured++
-    }
-}
-
-# Cursor
-$cursorFile = Join-Path $env:USERPROFILE ".cursor\mcp.json"
-if (Test-Path (Split-Path -Parent $cursorFile)) {
-    if (Upsert-JsonServer $cursorFile "mcpServers" "standard") {
-        Write-Ok "Cursor ($Name)"
-        $Configured++
-    }
-}
-
-# Copilot for IntelliJ
-$copilotFile = Join-Path $env:USERPROFILE ".config\github-copilot\intellij\mcp.json"
-if (Test-Path (Split-Path -Parent (Split-Path -Parent $copilotFile))) {
-    $copilotDir = Split-Path -Parent $copilotFile
-    if (-not (Test-Path $copilotDir)) { New-Item -ItemType Directory -Path $copilotDir -Force | Out-Null }
-    if (Upsert-JsonServer $copilotFile "servers" "copilot") {
-        Write-Ok "Copilot for IntelliJ ($Name)"
-        $Configured++
-    }
-}
-
-# JetBrains AI Assistant. The
-# XML upsert lives in scripts/jetbrains-mcp-upsert.mjs, shared with setup.sh.
-$jetbrainsRoot = Join-Path $env:APPDATA "JetBrains"
-if (Test-Path $jetbrainsRoot) {
-    $upsertScript = Join-Path $ScriptDir "scripts\jetbrains-mcp-upsert.mjs"
-    $ideDirs = Get-ChildItem -Path $jetbrainsRoot -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -match '^(IntelliJIdea|IdeaIC|PyCharm|WebStorm|GoLand|CLion|RubyMine|PhpStorm|Rider|DataGrip|RustRover|AndroidStudio)' }
-    foreach ($ide in $ideDirs) {
-        $optionsDir = Join-Path $ide.FullName "options"
-        $upsertArgs = @($upsertScript, "--options-dir", $optionsDir, "--name", $Name, "--arg", $ServerPath)
-        if ($Port -ne $DefaultPort) { $upsertArgs += @("--arg", "--port", "--arg", "$Port") }
-        $upsertOut = & node @upsertArgs 2>&1
-        if ($LASTEXITCODE -eq 0) {
-            Write-Ok "$($ide.Name) ($Name)"
-            $Configured++
-        } else {
-            Write-Warn "Could not update $($ide.Name) — $upsertOut"
-        }
-    }
-}
-
-# Claude Desktop
-$claudeFile = Join-Path $env:APPDATA "Claude\claude_desktop_config.json"
-if (Test-Path (Split-Path -Parent $claudeFile)) {
-    if (Upsert-JsonServer $claudeFile "mcpServers" "standard") {
-        Write-Ok "Claude Desktop ($Name)"
-        $Configured++
-    }
-}
-
-# Gemini CLI
-$geminiFile = Join-Path $env:USERPROFILE ".gemini\settings.json"
-if (Test-Path (Split-Path -Parent $geminiFile)) {
-    if (Upsert-JsonServer $geminiFile "mcpServers" "standard") {
-        Write-Ok "Gemini CLI ($Name)"
-        $Configured++
-    }
-}
-
-if ($Configured -eq 0) {
-    Write-Warn "No supported IDE detected. Configure manually — see INSTALL.md."
-}
-
-# ── Bridge helper (native messaging) ─────────────────────────
-# Registers com.autodom.bridge (HKCU, no admin) so the extension's Bridge
-# check / Fix can reap stale AutoDOM servers and start a fresh one itself.
-Write-Step "Registering bridge helper for the extension's Bridge check / Fix..."
-$nativeInstaller = Join-Path $ScriptDir "scripts\native-host-install.mjs"
-$nativeArgs = @($nativeInstaller, "--server-dir", $ServerDir)
-if ($ExtensionId -and $ExtensionId -ne "kpjdffgogiajnkajnjneiboaincnaokf") {
-    $nativeArgs += @("--extension-id", $ExtensionId)
-}
-& node @nativeArgs | ForEach-Object { Write-Host "  $_" }
-if ($LASTEXITCODE -eq 0) {
-    Write-Ok "Bridge helper registered (restart the browser once so it picks it up)"
-} else {
-    Write-Warn "Bridge helper not registered — no supported browser found."
-}
-# Reap orphaned / zombie AutoDOM servers, keeping the live primary and its proxies.
-try {
-    $flush = & node (Join-Path $ServerDir "native-host.js") --cli flush --upgrade 2>$null | Out-String | ConvertFrom-Json
-    Write-Ok "Stale AutoDOM servers reaped: $($flush.killed.Count)"
-} catch { }
-
-# ── 7. Silent extension install (zero-touch, default ON) ─────
-$AutoUpdateEnrolled = $false
-if ($NoAutoUpdate) {
-    Write-Warn "Skipping silent-install policy enrollment (-NoAutoUpdate)."
-} else {
-    $entInstaller = Join-Path $ScriptDir "enterprise\install.ps1"
-    if (-not (Test-Path $entInstaller)) {
-        Write-Warn "enterprise\install.ps1 not found — skipping silent extension install."
-    } elseif ($ExtensionId -notmatch '^[a-p]{32}$') {
-        Write-Fail "Invalid -ExtensionId '$ExtensionId' — must be 32 lowercase a-p chars."
-    } else {
-        Write-Step "Enrolling silent Chromium auto-install + auto-update..."
-
-        $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-
-        if ($isAdmin) {
-            try {
-                & powershell -NoProfile -ExecutionPolicy Bypass -File $entInstaller -ExtensionId $ExtensionId
-                if ($LASTEXITCODE -ne 0) {
-                    throw "enterprise\install.ps1 exited with code $LASTEXITCODE"
-                }
-                Write-Ok "Managed-policy files installed and verified."
-                $AutoUpdateEnrolled = $true
-            } catch {
-                Write-Fail "enterprise\install.ps1 failed: $_"
-            }
-        } else {
-            # Auto-elevate via UAC. The user gets ONE consent dialog and the
-            # rest is unattended. We pass the extension ID as a one-shot env
-            # var inside the elevated session, then close it.
-            Write-Host "  Triggering UAC prompt to install machine-wide policy (one click)..." -ForegroundColor White
-            $cmd = "`$env:AUTODOM_EXTENSION_ID='$ExtensionId'; & '$entInstaller'"
-            try {
-                $policyProcess = Start-Process powershell.exe `
-                    -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-Command',$cmd) `
-                    -Verb RunAs `
-                    -Wait `
-                    -PassThru `
-                    -WindowStyle Hidden
-                if ($policyProcess.ExitCode -ne 0) {
-                    throw "enterprise\install.ps1 exited with code $($policyProcess.ExitCode)"
-                }
-                Write-Ok "Managed-policy files installed and verified."
-                $AutoUpdateEnrolled = $true
-            } catch {
-                Write-Warn "UAC was declined or elevation failed — extension will not auto-install."
-                Write-Host "  Recover later from an elevated PowerShell:" -ForegroundColor Yellow
-                Write-Host "    `$env:AUTODOM_EXTENSION_ID='$ExtensionId'" -ForegroundColor Cyan
-                Write-Host "    powershell -ExecutionPolicy Bypass -File `"$entInstaller`"" -ForegroundColor Cyan
-            }
-        }
+        Write-Warn "The policy was not installed: $_"
+        Write-Host "     Later, in an elevated PowerShell: powershell -ExecutionPolicy Bypass -File `"$installer`" -ExtensionId $PolicyId"
     }
 }
 
 Write-Host ""
-Write-Host "================================================" -ForegroundColor Cyan
-Write-Host "  AutoDOM Setup Complete!" -ForegroundColor Green
-Write-Host "================================================" -ForegroundColor Cyan
-Write-Host ""
-
-if ($AutoUpdateEnrolled) {
-    Write-Host "  Browser extension:" -ForegroundColor White
-    Write-Host "    Policy files are installed for Chrome/Edge and best-effort Brave." -ForegroundColor Green
-    Write-Host "    Restart the browser and confirm ExtensionSettings on its policy page." -ForegroundColor Green
-    Write-Host "    Arc/Ulaa/other browsers require the unpacked/manual path unless" -ForegroundColor Yellow
-    Write-Host "    their vendor policy support is verified separately." -ForegroundColor Yellow
-} else {
-    Write-Host "  Manual extension install:" -ForegroundColor White
-    Write-Host "    1. Open chrome://extensions"
-    Write-Host "    2. Enable 'Developer mode' (top-right)"
-    Write-Host "    3. Click 'Load unpacked'"
-    Write-Host "    4. Select: $ExtDir"
-}
-Write-Host ""
-Write-Host "  Manual MCP config snippet:" -ForegroundColor White
-$snippet = @{ mcpServers = @{ "$Name" = (Build-McpEntry "standard") } } | ConvertTo-Json -Depth 10
-Write-Host $snippet
-Write-Host ""
-Write-Host "  Then restart your IDE so it picks up the new MCP config." -ForegroundColor White
-Write-Host "  The extension links by itself: the browser popup shows Ready." -ForegroundColor White
-Write-Host "  Troubleshooting: see INSTALL.md or README.md"
-Write-Host ""
-Write-Host "  AutoDOM now installs with npm and updates itself. Run these two commands, one after the other:" -ForegroundColor White
-Write-Host "      npm install -g @aswincodes/autodom" -ForegroundColor Cyan
-Write-Host "      autodom setup" -ForegroundColor Cyan
-Write-Host "  It asks before changing your IDE settings and keeps a backup. Your clone is left as it is."
-Write-Host ""
+& node $Setup @SetupArgs
+exit $LASTEXITCODE

@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-31 @ 5d57750
+verified: 2027-01-01 @ 374a216a
 title: "Native messaging host"
 description: "com.autodom.bridge helper: lets the extension inspect, reap and (re)start the local bridge without a terminal"
 entity: ../../../server/native-host.js
@@ -49,7 +49,7 @@ applies the reaper policy, and starts a detached `--bridge-only` broker.
 - CLI: `node server/native-host.js --cli status|flush|restart|version`.
 - Registered per Chromium browser, and for Firefox, by `server/native-host-install.js` (`HOST_NAME`,
   `installNativeHost`, `uninstallNativeHost`); `scripts/native-host-install.mjs` is a thin command over it
-  (same flags, output, exit 2 when nothing was registered), run from `setup.sh` / `setup.ps1`. Wrapper
+  (same flags, output, exit 2 when nothing was registered), for doing it by hand. Wrapper
   `native-host.sh` / `.bat` bakes in the node path (`stableNodePath({ env, execPath, platform })`: the first
   `node` on PATH, skipping npm's script folders `node_modules/.bin` and `node-gyp-bin`, else the running
   node, which is what an npm postinstall gets). The `.bat` (`windowsWrapperText`) is `@chcp 65001 >nul`,
@@ -76,6 +76,14 @@ applies the reaper policy, and starts a detached `--bridge-only` broker.
   that name our own wrapper (`keptExtensionIds`), and browser folders given with `--browser-dir`
   (`browser-dirs.json` beside the wrapper, `keptBrowserDirs`). `autodom setup` and
   `scripts/native-host-install.mjs` take `--extension-id` and `--browser-dir`.
+- Single browsers: `installNativeHost({ browsers: [ids] })` registers those, and renews the ones that have a
+  manifest of ours; `[]` only renews. An id covers its Beta, Dev and Canary folders; one that was never
+  started gets the folder of its usual version. `uninstallNativeHost({ browsers, dry })` takes out theirs;
+  the wrapper goes with the last. For single browsers it is all or nothing (`remember` puts the files back),
+  and a registry key that cannot be written is an error. Of a key's value only the file name is compared:
+  `reg.exe` damages other letters than ASCII. `nativeHostState({ browser, serverDir })` says `none`, `current` or `old`.
+  The id `folder` (`NAMED_FOLDERS`) is for the kept `--browser-dir` ones. Without `browsers` all that are
+  there are registered (`scripts/native-host-install.mjs`). Ulaa's folder on Linux is not known.
 - Guard for tests (`guardTest`): with `AUTODOM_TEST_ROOT` set, or inside `node --test`
   (`NODE_TEST_CONTEXT`), install and uninstall check every target before the first write or removal
   (`nativeHostTargets`; links and `~` resolved). The whole call is refused when one leads out of that
@@ -86,9 +94,9 @@ applies the reaper policy, and starts a detached `--bridge-only` broker.
   removes them at the end. Real installs set neither and are not checked.
 - Repair rule: `readNativeHostRegistration()` parses the wrapper (null when absent or unparseable) and
   `repairNativeHostIfMissing({serverDir})` registers only when that is null or the registered
-  `native-host.js` no longer exists; otherwise `"kept"`. It never throws, except for `guardTest` (also
-  printed to stderr). Installing claims the helper (the npm postinstall and `autodom setup` call
-  `installNativeHost` for `<app>/server`); an ordinary start never takes it from a checkout that still
+  `native-host.js` no longer exists, and only for browsers that have a manifest of ours (`"none"`: there are none); otherwise `"kept"`. It never throws, except for `guardTest` (also
+  printed to stderr). The npm postinstall renews the helper where it is registered, and `autodom setup`
+  ([setup](setup.md)) registers it for the chosen browsers; an ordinary start never takes it from a checkout that still
   exists.
 - Add-on ID: `FIREFOX_EXTENSION_ID` is the ID of the add-on's page at Mozilla, the same as `FIREFOX_ID` in
   `scripts/firefox-manifest.mjs`. It was another one in 10.0.0, so `server/index.js` calls
@@ -117,7 +125,7 @@ applies the reaper policy, and starts a detached `--bridge-only` broker.
   `tests/native-host.test.mjs` and the process tests that copy `server/` file by file
   (`test-self-restart*.cjs`, `test-server-self-update.cjs`, `test-legacy-upgrade.cjs`); it already imports
   `bridge-reaper.js`, `app-home.js`, `browser-name.js`, and `bridge-client.js`. `bridge-client.js` is also
-  used by `server/setup/cli.js`: its `queryBridgeStatus` reply shape (`collectBridgeStatus`) is what setup's
+  used by [setup](setup.md): its `queryBridgeStatus` reply shape (`collectBridgeStatus`) is what setup's
   wait reads.
 - **Does not hit:** MCP tool calls (never pass through it).
 - **Outside the tree:** per-browser `NativeMessagingHosts/com.autodom.bridge.json` manifests (and Firefox's
@@ -129,8 +137,7 @@ applies the reaper policy, and starts a detached `--bridge-only` broker.
 | Surface | Role |
 |---|---|
 | popup / Bridge check & Fix | calls |
-| setup scripts | install |
-| `autodom setup` / npm postinstall | install (claims the helper for `<app>/server`) |
+| `autodom setup` / npm postinstall | install for the chosen browsers / renew |
 
 ## See
 

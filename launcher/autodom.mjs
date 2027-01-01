@@ -3,6 +3,8 @@
 //
 //   autodom [server args]   make sure ~/AutoDOM is there, then run ~/AutoDOM/server/index.js
 //   autodom setup [...]     make sure ~/AutoDOM is there, then run its setup command
+//   autodom status          what is set up and what is broken (also: autodom doctor)
+//   autodom uninstall [...] take out what setup added
 //   autodom --postinstall   npm's postinstall step: best effort, silent, always exits 0
 //   autodom --version       launcher and installed app versions
 //   autodom --help          usage
@@ -68,9 +70,11 @@ function warnIfLauncherTooOld() {
 }
 
 // Copy a missing half of ~/AutoDOM from the package. True when the server is there afterwards.
+let justCopied = false; // setup says so when it ends without having changed anything else
 async function prepareApp() {
   try {
-    await B.ensureAppInstalled({ packageRoot: PACKAGE_ROOT, appDir: APP_DIR, launcherVersion: LAUNCHER_VERSION });
+    const made = await B.ensureAppInstalled({ packageRoot: PACKAGE_ROOT, appDir: APP_DIR, launcherVersion: LAUNCHER_VERSION });
+    justCopied = made.server === "created" || made.extension === "created";
   } catch (err) {
     note(`could not prepare ${APP_DIR}: ${err && err.message ? err.message : err}`);
   }
@@ -81,14 +85,15 @@ async function prepareApp() {
 // itself, so the child's orphan watchdog gets AUTODOM_LAUNCHER_PID (see server/cli.js).
 // The child works in the app folder, not in server/: Windows will not rename a folder that is a
 // running process's current folder, and the updater renames server/ first.
-function runChild(script, args, { forwardSigint }) {
+function runChild(script, args, { forwardSigint, workIn = APP_DIR }) {
   const child = spawn(process.execPath, [script, ...args], {
     stdio: "inherit",
-    cwd: APP_DIR,
+    cwd: workIn,
     env: {
       ...process.env,
       AUTODOM_LAUNCHER_PID: String(process.pid),
       AUTODOM_LAUNCHER_VERSION: LAUNCHER_VERSION,
+      ...(justCopied && { AUTODOM_JUST_COPIED: APP_DIR }),
     },
   });
   const forwardSignal = (sig) => {
@@ -130,18 +135,27 @@ async function runServer(args) {
   runChild(join(SERVER_DIR, "index.js"), args, { forwardSigint: true });
 }
 
+// These only look, or only take out: they must not make the AutoDOM folder.
+const LOOKS = ["--status", "--uninstall", "--dry-run", "--help", "-h"];
+
 async function runSetup(args) {
-  if (!(await prepareApp())) {
-    note(`the server is missing from ${SERVER_DIR}. Reinstall: npm install -g @aswincodes/autodom`);
+  if (!args.some((a) => LOOKS.includes(a))) {
+    if (!(await prepareApp())) {
+      note(`the server is missing from ${SERVER_DIR}. Reinstall: npm install -g @aswincodes/autodom`);
+      process.exit(1);
+    }
+    warnIfLauncherTooOld();
+  }
+  // The app's own setup, or the package's: when there is no app yet, and for one from before 10.1,
+  // whose setup does not know these commands and would begin to set things up.
+  const folders = [SERVER_DIR, join(PACKAGE_ROOT, "server")].map((dir) => join(dir, "setup"));
+  const own = folders.find((dir) => existsSync(join(dir, "flow.js")));
+  if (!own) {
+    note(`setup is not available in ${SERVER_DIR} (setup/flow.js is missing). Update AutoDOM and try again.`);
     process.exit(1);
   }
-  warnIfLauncherTooOld();
-  const cli = join(SERVER_DIR, "setup", "cli.js");
-  if (!existsSync(cli)) {
-    note(`setup is not available in ${SERVER_DIR} (setup/cli.js is missing). Update AutoDOM and try again.`);
-    process.exit(1);
-  }
-  runChild(cli, args, { forwardSigint: false });
+  // It stays in the user's folder, which may be the project for a skill file.
+  runChild(join(own, "cli.js"), args, { forwardSigint: false, workIn: process.cwd() });
 }
 
 // Everything, including loading the launcher's own modules and finding the app folder, happens
@@ -153,7 +167,8 @@ async function runPostinstall() {
     if (B.shouldRunPostinstall({ uid, env: process.env })) {
       await B.ensureAppInstalled({ packageRoot: PACKAGE_ROOT, appDir: APP_DIR, launcherVersion: LAUNCHER_VERSION });
       const { installNativeHost } = await importFromApp("native-host-install.js");
-      installNativeHost({ serverDir: SERVER_DIR, env: process.env });
+      // Only the browsers that have the helper already: which others get it is asked by `autodom setup`.
+      installNativeHost({ serverDir: SERVER_DIR, env: process.env, browsers: [] });
     }
   } catch (err) {
     // `autodom setup` does the same work and reports problems
@@ -167,8 +182,8 @@ function printVersion() {
   process.stdout.write(`autodom ${LAUNCHER_VERSION} (app ${app})\n`);
 }
 
-function printHelp() {
-  process.stdout.write(
+function printHelp(out = process.stdout) {
+  out.write(
     [
       `autodom ${LAUNCHER_VERSION}: let AI agents use your browser.`,
       "",
@@ -179,7 +194,9 @@ function printHelp() {
         : ["  npm install -g @aswincodes/autodom && autodom setup"]),
       "",
       "Usage:",
-      "  autodom setup       prepare the AutoDOM folder, register the helper, add the extension",
+      "  autodom setup       choose browsers and AI tools, and set them up (again at any time; --help for its options)",
+      "  autodom status      show what is set up and what is broken, with the fix",
+      "  autodom uninstall   take out what setup added to browsers and AI tools",
       "  autodom revoke      cut off every program and browser that is linked; yours link again by themselves",
       "  autodom --version   show the launcher and installed app versions",
       "  autodom             start the MCP server over stdio (what your IDE runs)",
@@ -200,5 +217,10 @@ if (argv[0] === "--postinstall") {
   if (kind === "version") printVersion();
   else if (kind === "help") printHelp();
   else if (kind === "setup") await runSetup(args);
+  else if (kind === "unknown") {
+    note(`there is no command "${args[0]}"`);
+    printHelp(process.stderr);
+    process.exitCode = 3;
+  }
   else await runServer(args);
 }

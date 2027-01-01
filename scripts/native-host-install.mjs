@@ -4,9 +4,9 @@
 //
 // The helper (server/native-host.js) is what lets the extension's Bridge
 // check / Fix kill stale AutoDOM servers and start a fresh one without a
-// terminal. Shared by setup.sh and setup.ps1 so both installers register it
-// identically. The registration logic lives in server/native-host-install.js;
-// this file only parses arguments and prints.
+// terminal. Setup registers it for the browsers that were chosen (server/setup);
+// this is the same by hand, for all of them. The registration logic lives in
+// server/native-host-install.js; this file only parses arguments and prints.
 //
 // Usage:
 //   node scripts/native-host-install.mjs [--server-dir DIR]

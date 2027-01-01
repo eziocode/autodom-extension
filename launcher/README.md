@@ -2,7 +2,7 @@
 
 Lets AI agents use your browser through MCP: Chrome, Edge, Brave, Arc, Vivaldi, Ulaa and other Chromium
 browsers. Firefox 153 and newer works too, but at the moment Mozilla has the add-on's page turned off:
-`autodom setup --browser firefox` tells you whether it is there.
+`autodom setup --browsers firefox` tells you whether it is there.
 
 ```sh
 npm install -g @aswincodes/autodom && autodom setup
@@ -21,21 +21,29 @@ skipped the package's install scripts; that is harmless, because `autodom setup`
 ## Three steps
 
 1. **Install** with the line above. It needs Node.js 20.19+, 22.12+ or 23+.
-2. **Add the extension.** `autodom setup` opens the `extension` folder and your browser's
-   extensions page. Turn on Developer mode, then drag the folder onto the page (or click
-   Load unpacked and paste the path it copied for you).
-3. **Point your AI tool at AutoDOM.** The MCP server is the command `autodom` with no arguments:
+2. **Tick what you want** in `autodom setup`: browsers, AI tools, and places for the skill file that teaches an agent
+   how to use AutoDOM. It shows every file it will change, asks, and keeps backups.
+3. **Add the extension.** Setup opens the `extension` folder and your browser's extensions page. Turn on Developer
+   mode, then drag the folder onto the page (or click Load unpacked and paste the path it copied for you). Setup waits
+   for the link and checks everything at the end.
 
-   ```json
-   { "mcpServers": { "autodom": { "command": "autodom" } } }
-   ```
+Later: `autodom setup` again for another browser or tool, `autodom status` to see what is set up and what is broken,
+`autodom uninstall` to take out what setup added. For scripts:
 
-   On Windows, Node-based clients cannot start npm's `autodom.cmd` shim directly; use
-   `{ "command": "cmd", "args": ["/c", "autodom"] }` there.
+```sh
+autodom setup --browsers chrome,firefox --clients claude-code,cursor --yes
+```
 
-   VS Code wants the key `servers` instead of `mcpServers`.
+Setup was tested on macOS with Chrome and Firefox, not yet on Windows, on Linux and with other browsers.
 
-   For Claude Code: `claude mcp add --scope user autodom -- autodom` (every project; on Windows `-- cmd /c autodom`).
+For an AI tool that setup does not know, the MCP server is the command `autodom` with no arguments:
+
+```json
+{ "mcpServers": { "autodom": { "command": "autodom" } } }
+```
+
+On Windows, Node-based clients cannot start npm's `autodom.cmd` shim directly; use
+`{ "command": "cmd", "args": ["/c", "autodom"] }` there.
 
 ## Where it lives
 

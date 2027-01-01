@@ -1,43 +1,30 @@
-// Old AutoDOM entries in IDE and agent config files, for `autodom setup` (setup/cli.js asks the
-// user about each one). People who installed with the old clone + setup.sh have entries that start
-// `node <clone>/server/index.js` (or `npx autodom-server`); the npm install wants the command
-// `autodom` (`cmd /c autodom` on Windows, `--port <n>` kept when the old entry had another port).
+// Where MCP clients keep their servers, and AutoDOM's entry in those files: finding it, adding it,
+// pointing an old one at this install, taking it out. People who installed with the old clone +
+// setup.sh have entries that start `node <clone>/server/index.js`; the npm
+// install wants the command `autodom` (`cmd /c autodom` on Windows), with `--port <n>` kept.
 //
 //   configLocations({ platform, home, env })   where each tool keeps its config (no I/O but one
 //                                               readdir of the JetBrains folder)
 //   findOldEntries({ locations, appDir, ... })  { entries, unreadable }; reads, never writes
 //   rewriteEntry(entry, { platform, ... })      { backup }; changes that one entry only
+//   readServers, entryChange, entryRemoval      for the areas of setup (areas.js)
 //
 // Every path comes from the arguments and every file operation can be passed in, so tests run on
-// temporary folders. A file that does not parse (VS Code's mcp.json may hold comments) is reported
-// as unreadable and never rewritten. A rewrite copies the file to a backup first, then writes a
-// temporary file beside the real file (a symlink's target) and renames it over it, so a failure
-// leaves the original as it was. Node built-ins only: this ships in the npm package, scripts/ does
-// not, so the JetBrains store is read here rather than through scripts/jetbrains-mcp-upsert.mjs.
-import { randomBytes } from "node:crypto";
-import {
-  constants,
-  copyFileSync,
-  existsSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+// temporary folders. How the text changes is in config-text.js, how the file does in client-files.js.
+// A file that does not parse (VS Code's mcp.json may hold comments) is never rewritten, and only its
+// line is named. Node built-ins only: this ships in the npm package, scripts/ does not.
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 
-import { renameWithRetrySync } from "../app-home.js";
+import { changeFiles } from "./client-files.js";
+import { jetbrains, json, toml, Unreadable } from "./config-text.js";
 
 const DEFAULT_PORT = 9876;
 // A clone's or bundle's entry point; two folders up is its install root.
 const SERVER_FILE = /[\\/]server[\\/](index|cli|wrapper)\.js$/;
 // The same, anywhere in a file's raw text (a JSON-escaped backslash is two), or autodom-server.
 const OLD_TEXT = /server[\\/]+(index|cli|wrapper)\.js|autodom-server/i;
-const BACKUP_TAG = ".autodom-backup-";
 
 const isWin = (platform) => platform === "win32" || platform === "win";
 const isMac = (platform) => platform === "darwin" || platform === "mac";
@@ -50,10 +37,28 @@ function envValue(env, name) {
   return key ? env[key] : undefined;
 }
 
+// The folder of an IDE that can use MCP servers, which began with 2025.1. The others beside it are of
+// older versions, kept by the IDE's own update, or no IDE's at all.
+const hasMcp = (folder) => Number(/^[A-Za-z]+(\d{4})\.\d/.exec(folder)?.[1]) >= 2025;
+
+/**
+ * The folder that the variable `name` gives a client in place of its usual one, or null. Only variables
+ * that the client's own documentation has: CODEX_HOME (~/.codex), CLAUDE_CONFIG_DIR (~/.claude, and
+ * .claude.json goes along), GEMINI_CLI_HOME (the folder that holds .gemini). COPILOT_HOME is for Copilot's
+ * command line tool: VS Code's page on skills does not name it.
+ */
+export function movedTo(env, name, { platform = process.platform, home = homedir() } = {}) {
+  const value = envValue(env, name);
+  if (!value) return null;
+  const p = isWin(platform) ? win32 : posix;
+  return p.resolve(/^~(?=$|[\\/])/.test(value) ? p.join(home, value.slice(1)) : value);
+}
+
 /**
  * Where each tool keeps its MCP config on `platform` ("darwin" | "win32" | "linux"; "mac" and
  * "win" are accepted too), in the popup's tool order. One JetBrains entry per folder under the
- * JetBrains options root (listed with `readdir`; none when it cannot be read).
+ * JetBrains options root (listed with `readdir`; none when it cannot be read). client: the area of
+ * setup it belongs to. legacy: only looked through for old entries; nothing new is written there.
  */
 export function configLocations({ platform = process.platform, home = homedir(), env = process.env, readdir = readdirSync } = {}) {
   const win = isWin(platform);
@@ -82,6 +87,8 @@ export function configLocations({ platform = process.platform, home = homedir(),
     }
     for (const ide of ides) {
       jetbrains.push({
+        client: "jetbrains",
+        ...(hasMcp(ide) ? { ide } : { legacy: true }),
         tool: "JetBrains (Copilot and AI Assistant)",
         file: p.join(root, ide, "options", "McpToolsStoreService.xml"),
         format: "jetbrains-store",
@@ -89,17 +96,22 @@ export function configLocations({ platform = process.platform, home = homedir(),
     }
   }
 
+  // variable: the one that can move it; movedBy: the same when it is set, for the user to see why it is this file.
+  const at = (variable, usual, ...rest) => {
+    const dir = movedTo(env, variable, { platform, home });
+    return dir ? { file: p.join(dir, ...rest), variable, movedBy: variable } : { file: p.join(usual, ...rest), variable };
+  };
   const all = [
-    { tool: "Claude Code", file: inHome(".claude.json"), format: "json-claude-code" },
-    { tool: "Claude Desktop", file: p.join(appData, "Claude", "claude_desktop_config.json"), format: "json-mcpServers" },
-    { tool: "Codex", file: inHome(".codex", "config.toml"), format: "toml-codex" },
-    { tool: "Cursor", file: inHome(".cursor", "mcp.json"), format: "json-mcpServers" },
-    { tool: "VS Code", file: inHome(".vscode", "mcp.json"), format: "json-mcpServers" },
-    { tool: "VS Code (user)", file: p.join(appData, "Code", "User", "mcp.json"), format: "json-servers" },
+    { client: "claude-code", tool: "Claude Code", ...at("CLAUDE_CONFIG_DIR", home, ".claude.json"), format: "json-claude-code" },
+    { client: "claude-desktop", tool: "Claude Desktop", file: p.join(appData, "Claude", "claude_desktop_config.json"), format: "json-mcpServers" },
+    { client: "codex", tool: "Codex", ...at("CODEX_HOME", inHome(".codex"), "config.toml"), format: "toml-codex" },
+    { client: "cursor", tool: "Cursor", file: inHome(".cursor", "mcp.json"), format: "json-mcpServers" },
+    { client: "vscode", legacy: true, tool: "VS Code", file: inHome(".vscode", "mcp.json"), format: "json-mcpServers" },
+    { client: "vscode", tool: "VS Code (user)", file: p.join(appData, "Code", "User", "mcp.json"), format: "json-servers" },
     ...jetbrains,
-    { tool: "Copilot (JetBrains)", file: inHome(".config", "github-copilot", "intellij", "mcp.json"), format: "json-servers" },
-    { tool: "Gemini CLI", file: inHome(".gemini", "settings.json"), format: "json-mcpServers" },
-    { tool: "Windsurf", file: inHome(".codeium", "windsurf", "mcp_config.json"), format: "json-mcpServers" },
+    { client: "copilot-jetbrains", tool: "Copilot (JetBrains)", file: inHome(".config", "github-copilot", "intellij", "mcp.json"), format: "json-servers" },
+    { client: "gemini", tool: "Gemini CLI", ...at("GEMINI_CLI_HOME", home, ".gemini", "settings.json"), format: "json-mcpServers" },
+    { client: "windsurf", tool: "Windsurf", file: inHome(".codeium", "windsurf", "mcp_config.json"), format: "json-mcpServers" },
   ];
   // One location per file (an override naming the default root, or a path given twice).
   const seen = new Set();
@@ -111,204 +123,40 @@ export function configLocations({ platform = process.platform, home = homedir(),
   });
 }
 
-// ---- JSON -------------------------------------------------------------------------------------
+// ---- the servers in a text ----------------------------------------------------------------------
 
-function parseJson(text) {
-  const bom = text.startsWith("﻿") ? "﻿" : "";
-  const body = text.slice(bom.length);
-  const obj = JSON.parse(body);
-  if (!isObj(obj)) throw new Error("not a JSON object");
-  return { obj, bom, body };
-}
+const keyOf = (format) => (format === "json-servers" ? "servers" : "mcpServers");
 
-// The object holding the servers of one scope (null: the top level), or null.
-function serverMap(obj, format, scope) {
-  if (format === "json-servers") return isObj(obj.servers) ? obj.servers : null;
-  if (format === "json-claude-code" && scope !== null) {
-    const projects = obj.projects;
-    if (!isObj(projects) || !Object.hasOwn(projects, scope) || !isObj(projects[scope])) return null;
-    return isObj(projects[scope].mcpServers) ? projects[scope].mcpServers : null;
+// The same entry gives the same text, in whatever order a program writes its keys.
+export const canonical = (v) => JSON.stringify(v, (_k, x) => (isObj(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
+
+/**
+ * The servers in a settings text: [{ name, scope, command, args, value }]. scope: the project of a
+ * ~/.claude.json entry, else null. value: the whole entry. Throws Unreadable.
+ */
+export function readServers(format, text) {
+  if (format === "toml-codex") return toml.servers(text).map(({ name, value }) => ({ name, scope: null, command: value?.command, args: value?.args, value }));
+  if (format === "jetbrains-store") {
+    return jetbrains.servers(text).map(({ name, value }) => ({ name, scope: null, command: value.transport?.command, args: value.transport?.args, value }));
   }
-  return isObj(obj.mcpServers) ? obj.mcpServers : null;
-}
-
-function jsonServers(text, format) {
-  const { obj } = parseJson(text);
+  const obj = json.parse(text);
+  const key = keyOf(format);
   const scopes = [null];
   if (format === "json-claude-code" && isObj(obj.projects)) scopes.push(...Object.keys(obj.projects));
   const out = [];
   for (const scope of scopes) {
-    const map = serverMap(obj, format, scope);
-    if (!map) continue;
-    for (const [name, server] of Object.entries(map)) {
-      if (isObj(server)) out.push({ name, scope, command: server.command, args: server.args });
+    const map = (scope === null ? obj : obj.projects[scope])?.[key];
+    if (map === undefined && scope !== null) continue;
+    if (map !== undefined && !isObj(map)) {
+      if (scope !== null) continue;
+      throw new Unreadable(json.lineOf(text, [key]));
     }
+    for (const [name, value] of Object.entries(map ?? {})) out.push({ name, scope, command: value?.command, args: value?.args, value });
   }
   return out;
 }
 
-// ---- Codex config.toml ------------------------------------------------------------------------
-
-class Incomplete extends Error {}
-
-// A TOML string or array of strings at the start of `src`, then only a comment. Throws Incomplete
-// when an array is not closed yet (it may continue on the next line).
-function parseTomlValue(src) {
-  let i = 0;
-  const skip = () => {
-    for (;;) {
-      while (i < src.length && /[ \t\r\n]/.test(src[i])) i++;
-      if (src[i] !== "#") return;
-      while (i < src.length && src[i] !== "\n") i++;
-    }
-  };
-  const string = () => {
-    const q = src[i];
-    if (src.startsWith(q.repeat(3), i)) throw new Error("multi-line strings are not supported");
-    i++;
-    let out = "";
-    while (i < src.length) {
-      const c = src[i++];
-      if (c === q) return out;
-      if (c === "\n" || c === "\r") break;
-      if (q === "'" || c !== "\\") {
-        out += c;
-        continue;
-      }
-      const e = src[i++];
-      const simple = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", '"': '"', "\\": "\\" };
-      if (e in simple) out += simple[e];
-      else if (e === "u" || e === "U") {
-        const len = e === "u" ? 4 : 8;
-        const hex = src.slice(i, i + len);
-        if (!/^[0-9a-fA-F]+$/.test(hex) || hex.length !== len) throw new Error("bad \\u escape");
-        out += String.fromCodePoint(Number.parseInt(hex, 16));
-        i += len;
-      } else throw new Error(`bad escape \\${e}`);
-    }
-    throw new Error("unterminated string");
-  };
-  const value = () => {
-    if (src[i] === '"' || src[i] === "'") return string();
-    if (src[i] !== "[") throw new Error("expected a string or an array of strings");
-    i++;
-    const arr = [];
-    for (;;) {
-      skip();
-      if (i >= src.length) throw new Incomplete();
-      if (src[i] === "]") break;
-      if (src[i] !== '"' && src[i] !== "'") throw new Error("expected a string in the array");
-      arr.push(string());
-      skip();
-      if (i >= src.length) throw new Incomplete();
-      if (src[i] === ",") {
-        i++;
-        continue;
-      }
-      if (src[i] !== "]") throw new Error("expected , or ] in the array");
-      break;
-    }
-    i++;
-    return arr;
-  };
-  const v = value();
-  if (!/^[ \t]*(#.*)?\s*$/.test(src.slice(i))) throw new Error("unexpected text after the value");
-  return v;
-}
-
-const TOML_HEADER = /^\s*\[\s*mcp_servers\s*\.\s*("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)\s*\]\s*(?:#.*)?\s*$/;
-const TOML_KEY = /^(\s*)(command|args)\s*=\s*(.*)$/;
-
-// The [mcp_servers.<name>] tables: name, and for `command` / `args` their value, first and last
-// line index and indentation.
-function tomlTables(lines) {
-  const tables = [];
-  let cur = null;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (/^\s*\[/.test(line)) {
-      const m = line.match(TOML_HEADER);
-      cur = null;
-      if (m) {
-        const key = m[1];
-        const name = key.startsWith('"') || key.startsWith("'") ? parseTomlValue(key) : key;
-        cur = { name, command: null, args: null };
-        tables.push(cur);
-      }
-      continue;
-    }
-    if (!cur) continue;
-    const kv = line.match(TOML_KEY);
-    if (!kv) continue;
-    let end = i;
-    let src = kv[3];
-    let value;
-    for (;;) {
-      try {
-        value = parseTomlValue(src);
-        break;
-      } catch (err) {
-        if (!(err instanceof Incomplete) || end + 1 >= lines.length) {
-          const why = err instanceof Incomplete ? "unclosed array" : err.message;
-          throw new Error(`cannot read ${kv[2]} in [mcp_servers.${cur.name}] at line ${i + 1}: ${why}`);
-        }
-        end++;
-        src += `\n${lines[end]}`;
-      }
-    }
-    if (kv[2] === "command" && typeof value !== "string") throw new Error(`command in [mcp_servers.${cur.name}] is not a string`);
-    if (kv[2] === "args" && !Array.isArray(value)) throw new Error(`args in [mcp_servers.${cur.name}] is not an array`);
-    cur[kv[2]] = { value, start: i, end, indent: kv[1] };
-    i = end;
-  }
-  return tables;
-}
-
-function tomlServers(text) {
-  return tomlTables(text.split(/\r?\n/))
-    .filter((t) => t.command)
-    .map((t) => ({ name: t.name, scope: null, command: t.command.value, args: t.args ? t.args.value : [] }));
-}
-
-const tomlString = (s) => JSON.stringify(s);
-
-// ---- JetBrains McpToolsStoreService.xml -------------------------------------------------------
-// The server list is JSON in one XML attribute, as scripts/jetbrains-mcp-upsert.mjs (upsertStore)
-// writes it: [{ name, transport: { type: "stdio", command, args } }].
-
-const STORE_OPTION = /<option\s+name="servers"\s+value="([^"]*)"\s*\/>/;
-
-const decodeXmlAttr = (text) =>
-  text
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&");
-
-const encodeXmlAttr = (text) =>
-  text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-
-function readStore(text) {
-  const m = text.match(STORE_OPTION);
-  if (!m) return { servers: [], match: null };
-  const servers = JSON.parse(decodeXmlAttr(m[1]));
-  return { servers: Array.isArray(servers) ? servers : [], match: m };
-}
-
-function storeServers(text) {
-  return readStore(text)
-    .servers.filter((s) => isObj(s) && typeof s.name === "string" && isObj(s.transport))
-    .map((s) => ({ name: s.name, scope: null, command: s.transport.command, args: s.transport.args }));
-}
-
 // ---- finding ----------------------------------------------------------------------------------
-
-function readServers(format, text) {
-  if (format === "toml-codex") return tomlServers(text);
-  if (format === "jetbrains-store") return storeServers(text);
-  return jsonServers(text, format);
-}
 
 // The real path of `path`, or of its nearest existing parent with the rest appended.
 function realOr(path, realpath) {
@@ -321,7 +169,7 @@ function realOr(path, realpath) {
   }
 }
 
-function parsePort(args) {
+export function parsePort(args) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     const raw = a === "--port" ? args[i + 1] : a.startsWith("--port=") ? a.slice(7) : null;
@@ -341,19 +189,13 @@ function serversKeyIn(format, text) {
   return null;
 }
 
-// `autodom` already, directly or through `cmd /c`.
-function runsAutodom(command, args) {
-  if (/^autodom(\.cmd)?$/i.test(baseName(command))) return true;
-  return /^cmd(\.exe)?$/i.test(baseName(command)) && /^\/c$/i.test(args[0] || "") && /^autodom(\.cmd)?$/i.test(baseName(args[1] || ""));
-}
-
 /**
  * The old AutoDOM entries in `locations`: a command or argument naming a server/index.js, cli.js
  * or wrapper.js whose install root (two folders up) is not `appDir` (real paths compared), under a
- * name or path that says autodom; or `npx … autodom-server`. An entry running `autodom` (or
+ * name or path that says autodom, and only in the form `node … <file> …` (runs, "old"). An entry running `autodom` (or
  * `cmd /c autodom`) is never old. `port` is the value after `--port`, else null. Missing files
  * and files that cannot be read are skipped; a file that does not parse goes into `unreadable`
- * (`{ tool, file, error, serversKey }`, serversKey the JSON key its text uses or null) only when
+ * (`{ tool, file, error, serversKey }`: error names the line only, serversKey is the JSON key its text uses or null) only when
  * its text names autodom and a server/index.js, cli.js, wrapper.js or autodom-server.
  */
 export function findOldEntries({
@@ -364,11 +206,10 @@ export function findOldEntries({
   realpath = realpathSync,
   platform = process.platform,
 }) {
-  const fold = (p) => (isWin(platform) ? p.toLowerCase() : p);
-  const appRoot = fold(realOr(appDir, realpath));
   const entries = [];
   const unreadable = [];
-  for (const { tool, file, format } of locations) {
+  for (const location of locations) {
+    const { tool, file, format } = location;
     if (!exists(file)) continue;
     let text;
     try {
@@ -383,168 +224,219 @@ export function findOldEntries({
       // Reported only when the text itself looks like it holds an old AutoDOM entry: a VS Code
       // mcp.json with comments and no AutoDOM in it is none of setup's business.
       if (/autodom/i.test(text) && OLD_TEXT.test(text)) {
-        unreadable.push({ tool, file, error: err && err.message ? err.message : String(err), serversKey: serversKeyIn(format, text) });
+        unreadable.push({ tool, file, error: err instanceof Unreadable ? err.message : "cannot be read", serversKey: serversKeyIn(format, text) });
       }
       continue;
     }
-    for (const { name, scope, command, args: rawArgs } of servers) {
-      if (typeof command !== "string") continue;
-      const args = rawArgs === undefined ? [] : rawArgs;
-      if (!Array.isArray(args) || !args.every((a) => typeof a === "string")) continue;
-      if (runsAutodom(command, args)) continue;
-      const tokens = [command, ...args];
-      const npx = tokens.some((t) => /^npx(\.cmd)?$/i.test(baseName(t))) && args.some((a) => /^autodom-server(@\S*)?$/i.test(a));
-      let old = npx;
-      if (!old) {
-        const serverFile = tokens.find((t) => SERVER_FILE.test(t));
-        if (serverFile) {
-          const root = serverFile.replace(SERVER_FILE, "");
-          old = fold(realOr(root, realpath)) !== appRoot && (/autodom/i.test(name) || /autodom/i.test(serverFile));
-        }
-      }
-      if (old) entries.push({ tool, file, format, name, scope, oldCommand: command, oldArgs: [...args], port: parsePort(args) });
+    for (const s of servers) {
+      if (runs(s, { root: appDir, realpath, platform }) !== "old") continue;
+      entries.push({ tool, file, format, name: s.name, scope: s.scope, oldCommand: s.command, oldArgs: [...(s.args ?? [])], port: parsePort(s.args ?? []) });
     }
   }
   return { entries, unreadable };
 }
 
-// ---- rewriting --------------------------------------------------------------------------------
+// One path and nothing else: not a command line that only ends in one (`TOKEN=… node /x/server/index.js`).
+// A path may have spaces, but no second path, option or assignment after one.
+const isPath = (t) => /^(\/|[A-Za-z]:[\\/]|\\\\)/.test(t) && !/[\r\n"'`$;|&<>]/.test(t) && !/\s([\\/]|[A-Za-z]:[\\/]|-|[^\s\\/]*=)/.test(t);
+const isProgram = (t, name) => name.test(t) || (isPath(t) && name.test(baseName(t)));
+const NODE = /^node(\.exe)?$/i;
+const AUTODOM = /^autodom(\.cmd)?$/i;
+// Options of node that take the next argument as their value.
+const WITH_VALUE = /^(-r|--require|--import|--loader|--experimental-loader|-C|--conditions)$/;
 
-/** The new entry: `autodom` (Windows: `cmd /c autodom`), plus `--port <n>` for another port. */
-function newCommand(platform, port) {
-  const win = isWin(platform);
-  const args = win ? ["/c", "autodom"] : [];
-  if (port && port !== DEFAULT_PORT) args.push("--port", String(port));
-  return { command: win ? "cmd" : "autodom", args };
-}
-
-function assertUnchanged(entry, command, args) {
-  const now = JSON.stringify([command, args === undefined ? [] : args]);
-  if (now !== JSON.stringify([entry.oldCommand, entry.oldArgs])) {
-    throw new Error(`${entry.name} in ${entry.file} changed since it was read`);
+/**
+ * The parts of an entry that setup understands, or null for any other form, such as a shell or `env` in
+ * front: those are never changed, and never shown, because a command line can hold secrets.
+ *   { form: "autodom", before, rest }          `autodom …`, or `cmd /c autodom …`
+ *   { form: "node", before, file, rest }       `[path/]node [options] <file> …`
+ * before: how many arguments come before the file or the command's own ones.
+ */
+function partsOf(command, args) {
+  if (isProgram(command, AUTODOM)) return { form: "autodom", before: 0, rest: args };
+  if (isProgram(command, /^cmd(\.exe)?$/i) && /^\/c$/i.test(args[0] ?? "") && isProgram(args[1] ?? "", AUTODOM)) return { form: "autodom", before: 2, rest: args.slice(2) };
+  if (!isProgram(command, NODE)) return null;
+  let i = 0;
+  while (i < args.length && args[i].startsWith("-")) {
+    if (/^(-e|--eval|-p|--print|-|--)$|^--(eval|print)=/.test(args[i])) return null;
+    i += WITH_VALUE.test(args[i]) ? 2 : 1;
   }
-}
-
-const gone = (entry) => new Error(`${entry.name} is no longer in ${entry.file}`);
-
-function rewriteJson(entry, text, next) {
-  const { obj, bom, body } = parseJson(text);
-  const map = serverMap(obj, entry.format, entry.scope);
-  if (!map || !Object.hasOwn(map, entry.name) || !isObj(map[entry.name])) throw gone(entry);
-  const server = map[entry.name];
-  assertUnchanged(entry, server.command, server.args);
-  server.command = next.command;
-  if (next.args.length) server.args = next.args;
-  else delete server.args;
-  let out = JSON.stringify(obj, null, 2) + (/\n\s*$/.test(body) ? "\n" : "");
-  if (body.includes("\r\n")) out = out.replace(/\n/g, "\r\n");
-  return bom + out;
-}
-
-function rewriteToml(entry, text, next) {
-  const eol = text.includes("\r\n") ? "\r\n" : "\n";
-  const lines = text.split(/\r?\n/);
-  const table = tomlTables(lines).find((t) => t.name === entry.name && t.command);
-  if (!table) throw gone(entry);
-  const { command, args } = table;
-  assertUnchanged(entry, command.value, args ? args.value : []);
-  const argsLine = next.args.length ? [`${command.indent}args = [${next.args.map(tomlString).join(", ")}]`] : [];
-  const edits = [{ start: command.start, end: command.end, lines: [`${command.indent}command = ${tomlString(next.command)}`, ...(args ? [] : argsLine)] }];
-  if (args) edits.push({ start: args.start, end: args.end, lines: argsLine });
-  edits.sort((a, b) => b.start - a.start);
-  for (const e of edits) lines.splice(e.start, e.end - e.start + 1, ...e.lines);
-  return lines.join(eol);
-}
-
-function rewriteStore(entry, text, next) {
-  const { servers, match } = readStore(text);
-  const server = servers.find((s) => isObj(s) && s.name === entry.name && isObj(s.transport));
-  if (!match || !server) throw gone(entry);
-  assertUnchanged(entry, server.transport.command, server.transport.args);
-  server.transport.command = next.command;
-  server.transport.args = next.args;
-  const option = `<option name="servers" value="${encodeXmlAttr(JSON.stringify(servers))}" />`;
-  return text.slice(0, match.index) + option + text.slice(match.index + match[0].length);
-}
-
-function stamp(now) {
-  const value = typeof now === "function" ? now() : now;
-  const d = value instanceof Date ? value : new Date(value ?? Date.now());
-  const two = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
-}
-
-// Copies `source` to "<file>.autodom-backup-<stamp>" ("-2", "-3"… when taken); returns its path.
-function writeBackup(file, source, copyFile, when) {
-  const base = `${file}${BACKUP_TAG}${when}`;
-  for (let n = 1; n <= 100; n++) {
-    const candidate = n === 1 ? base : `${base}-${n}`;
-    try {
-      copyFile(source, candidate, constants.COPYFILE_EXCL);
-      return candidate;
-    } catch (err) {
-      if (!err || err.code !== "EEXIST") throw err;
-    }
-  }
-  throw new Error(`no free backup name for ${file}`);
+  return SERVER_FILE.test(args[i] ?? "") ? { form: "node", before: i, file: args[i], rest: args.slice(i + 1) } : null;
 }
 
 /**
- * Rewrites one entry found by findOldEntries to the `autodom` command, keeping its port, its other
- * fields and every other entry. Backup first, then a temporary file renamed over the real path of
- * `entry.file` (a symlink stays a symlink). Throws, leaving the file as it was and removing the
- * backup and the temporary file, when the entry is gone or changed, or any step fails.
+ * What a server entry starts: "npm" (the command autodom, or npx with the npm package), "here" (the
+ * server in `root`), "old" (the server of another AutoDOM folder), "odd" (an AutoDOM, in a form that
+ * setup does not change), or null, which is no AutoDOM. canKeepOptions: node's own options have a place
+ * in the new entry; else an old one that has some is odd.
  */
-export function rewriteEntry(
-  entry,
-  {
-    platform = process.platform,
-    readFile = readFileSync,
-    writeFile = writeFileSync,
-    copyFile = copyFileSync,
-    realpath = realpathSync,
-    now = () => new Date(),
-    rename = renameSync,
-    remove = (p) => rmSync(p, { force: true }),
-    stat = statSync,
-  } = {},
-) {
-  const real = realpath(entry.file);
-  const text = String(readFile(real, "utf8"));
-  const next = newCommand(platform, entry.port);
-  let updated;
-  if (entry.format === "toml-codex") updated = rewriteToml(entry, text, next);
-  else if (entry.format === "jetbrains-store") updated = rewriteStore(entry, text, next);
-  else updated = rewriteJson(entry, text, next);
+export function runs({ name, command, args = [] }, { root, realpath = realpathSync, platform = process.platform, canKeepOptions = true }) {
+  if (typeof command !== "string" || !Array.isArray(args) || !args.every((a) => typeof a === "string")) return null;
+  const parts = partsOf(command, args);
+  if (parts?.form === "autodom") return "npm";
+  const tokens = [command, ...args];
+  if (isProgram(command, /^npx(\.cmd)?$/i) && args.find((a) => !a.startsWith("-"))?.match(/^@aswincodes\/autodom(@\S*)?$/i)) return "npm";
+  const fold = (p) => (isWin(platform) ? p.toLowerCase() : p);
+  if (parts) {
+    if (fold(realOr(parts.file.replace(SERVER_FILE, ""), realpath)) === fold(realOr(root, realpath))) return "here";
+    if (!/autodom/i.test(name) && !/autodom/i.test(parts.file)) return null;
+    return isPath(parts.file) && (canKeepOptions || parts.before === 0) ? "old" : "odd";
+  }
+  // Somewhere in it: the server's file under a name or path that says autodom, or the command itself.
+  const text = tokens.join("\n");
+  if (/server[\\/]+(index|cli|wrapper)\.js/i.test(text) && (/autodom/i.test(name) || /autodom/i.test(text))) return "odd";
+  return /(^|[\s"'\\/])(autodom(\.cmd)?|autodom-server(@[^\s"']*)?|@aswincodes\/autodom(@[^\s"']*)?)($|[\s"';])/i.test(text) ? "odd" : null;
+}
 
-  let mode;
-  try {
-    mode = stat(real).mode & 0o777;
-  } catch {
-    mode = undefined;
+/** Can only the port of this working entry be changed? Not that of `npx`, which is a form of its own. */
+export const canSetPort = ({ command, args = [] }) => partsOf(command, args) !== null;
+
+// ---- rewriting --------------------------------------------------------------------------------
+
+/** `launch` with `--port <n>` for a port other than the usual one. */
+export const launchOn = ({ command, args }, port) => ({ command, args: port && port !== DEFAULT_PORT ? [...args, "--port", String(port)] : [...args] });
+
+/** How an npm install is started: `autodom` (Windows: `cmd /c autodom`, which npm's .cmd needs). */
+export const npmLaunch = (platform) => (isWin(platform) ? { command: "cmd", args: ["/c", "autodom"] } : { command: "autodom", args: [] });
+
+// The entry as the client's own documentation writes it.
+function newEntry(format, { command, args }) {
+  const start = args.length ? { command, args } : { command };
+  return format === "json-mcpServers" ? start : { type: "stdio", ...start };
+}
+
+// The text with `old` (an entry of readServers, or null for a new one) starting `launch`.
+function withEntry(format, text, { name, scope = null }, old, launch) {
+  if (format === "toml-codex") return toml.set(text, name, launch);
+  if (format === "jetbrains-store") return jetbrains.setServer(text, name, launch);
+  const path = [...(scope === null ? [] : ["projects", scope]), keyOf(format), name];
+  if (!isObj(old?.value)) return json.set(text, path, newEntry(format, launch));
+  // Only these two: the entry's other fields stay as they are written.
+  const next = json.set(text, [...path, "command"], launch.command);
+  return launch.args.length ? json.set(next, [...path, "args"], launch.args) : json.remove(next, [...path, "args"]);
+}
+
+/** `args` with the port `port`, in the place and the form of the one that is there. */
+export function withPort(args, port) {
+  const at = args.findIndex((a) => a === "--port" || a.startsWith("--port="));
+  if (at < 0) return port === DEFAULT_PORT ? [...args] : [...args, "--port", String(port)];
+  return args[at] === "--port" ? [...args.slice(0, at + 1), String(port), ...args.slice(at + 2)] : args.with(at, `--port=${port}`);
+}
+
+// What an entry starts after the change. One that works (entry.works) keeps its command and gets the port
+// that was asked for. An old one starts this AutoDOM with all its arguments for the server; where that is
+// `node <file>`, the user's own node and its options stay too.
+function repointed(entry, launch) {
+  let next = { command: entry.oldCommand, args: entry.oldArgs };
+  if (!entry.works) {
+    const parts = partsOf(entry.oldCommand, entry.oldArgs);
+    if (parts?.form !== "node" || !isPath(parts.file)) throw new Error(`${entry.name} in ${entry.file} is started in a way setup does not change`);
+    next = launch.command === "node" ? { command: entry.oldCommand, args: [...entry.oldArgs.slice(0, parts.before), ...launch.args, ...parts.rest] } : { command: launch.command, args: [...launch.args, ...parts.rest] };
   }
-  const backup = writeBackup(entry.file, real, copyFile, stamp(now));
-  const tmp = `${real}.autodom-tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
-  let done = false;
-  try {
-    writeFile(tmp, updated, mode === undefined ? "utf8" : { encoding: "utf8", mode });
-    // The tool may have saved the file since it was read (Claude Code writes ~/.claude.json
-    // around session events); renaming now would drop that save, so give up instead.
-    if (String(readFile(real, "utf8")) !== text) {
-      throw new Error(`${entry.file} changed while it was being rewritten; try again`);
-    }
-    renameWithRetrySync(tmp, real, { rename });
-    done = true;
-    return { backup };
-  } finally {
-    if (!done) {
-      for (const leftover of [tmp, backup]) {
-        try {
-          remove(leftover);
-        } catch {
-          // nothing more to do
-        }
-      }
-    }
+  return entry.askedPort ? { ...next, args: withPort(next.args, entry.askedPort) } : next;
+}
+
+/**
+ * The change of an old entry in words. Arguments can hold secrets: options are named without their
+ * values, and only the port is shown.
+ */
+export function describeChange(entry, launch) {
+  const before = parsePort(entry.oldArgs) ?? DEFAULT_PORT;
+  const port = entry.askedPort && entry.askedPort !== before ? `port from ${before} to ${entry.askedPort}` : null;
+  if (entry.works) return `"${entry.name}": ${port}`;
+  const { file, before: options, rest } = partsOf(entry.oldCommand, entry.oldArgs);
+  const from = `the AutoDOM in ${file.replace(SERVER_FILE, "")}`;
+  const to = launch.command === "node" ? "the one here" : "the command autodom";
+  const names = options ? ["node's own options"] : [];
+  let more = 0;
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === "--port") i++;
+    else if (rest[i].startsWith("--port=")) continue;
+    else if (/^--[A-Za-z]/.test(rest[i])) names.push(rest[i].split("=")[0]);
+    else if (/^-[A-Za-z]$/.test(rest[i])) names.push(rest[i]);
+    else more++;
   }
+  const keeps = [...names, ...(before !== DEFAULT_PORT && !port ? [`port ${before}`] : []), ...(more ? [`${more} more argument${more === 1 ? "" : "s"}`] : [])];
+  return `"${entry.name}": from ${from} to ${to}${keeps.length ? `, keeps ${keeps.join(", ")}` : ""}${port ? `, ${port}` : ""}`;
+}
+
+function withoutEntry(format, text, name) {
+  if (format === "toml-codex") return toml.remove(text, name);
+  if (format === "jetbrains-store") return jetbrains.removeServer(text, name);
+  return json.remove(text, [keyOf(format), name]);
+}
+
+// JetBrains keeps a second file beside the store: which servers AI Assistant may use.
+export const aiFile = ({ file, format }) => (format === "jetbrains-store" ? join(dirname(file), "llm.mcpServers.xml") : null);
+
+/**
+ * The changes (client-files.js) that make `name` in `location` start `launch`. An entry that is there
+ * keeps its other fields; with `replace` it goes first, for one that belonged to something else.
+ */
+export function entryChange(location, { name, launch, replace = false }) {
+  const { file, format } = location;
+  const edit = (text) => {
+    const base = replace && text !== null ? withoutEntry(format, text, name) : text;
+    const old = base === null ? null : readServers(format, base).find((s) => s.name === name && s.scope === null);
+    return withEntry(format, base, { name }, old, launch);
+  };
+  const ai = aiFile(location);
+  return [{ file, edit }, ...(ai ? [{ file: ai, edit: (text) => jetbrains.enable(text, name) }] : [])];
+}
+
+/**
+ * The change that takes `name` out of `location`. created: setup made the file, so it goes when
+ * nothing else is in it.
+ */
+export function entryRemoval({ file, format }, { name, created }) {
+  return {
+    file,
+    edit: (text) => {
+      if (text === null) return null;
+      const rest = withoutEntry(format, text, name);
+      return created && isEmpty(format, rest) ? null : rest;
+    },
+  };
+}
+
+// Nothing but the frame that setup itself writes?
+function isEmpty(format, text) {
+  if (format === "toml-codex") return text.trim() === "";
+  if (format === "jetbrains-store") return jetbrains.servers(text).length === 0 && withoutSpace(text) === withoutSpace(jetbrains.removeServer(jetbrains.setServer(null, "x", { command: "x" }), "x"));
+  const obj = json.parse(text);
+  const keys = Object.keys(obj);
+  return keys.length === 0 || (keys.length === 1 && isObj(obj[keyOf(format)]) && Object.keys(obj[keyOf(format)]).length === 0);
+}
+const withoutSpace = (text) => text.replace(/\s+/g, "");
+
+/** The same for the list of AI Assistant. */
+export function aiRemoval(file, { name, created }) {
+  const frame = withoutSpace(jetbrains.disable(jetbrains.enable(null, name), name));
+  return {
+    file,
+    edit: (text) => {
+      if (text === null) return null;
+      const rest = jetbrains.disable(text, name);
+      return created && withoutSpace(rest) === frame ? null : rest;
+    },
+  };
+}
+
+/**
+ * Rewrites one entry found by findOldEntries to `launch` (default: the npm install's command), keeping
+ * its port, its other fields and every other entry. Returns { backup }. Throws, leaving the file as it
+ * was, when the entry is gone or changed, or any step fails.
+ */
+export function rewriteEntry(entry, { platform = process.platform, launch = npmLaunch(platform), ...io } = {}) {
+  const [{ backup }] = changeFiles([{ file: entry.file, edit: (text) => rewritten(entry, text, launch) }], io);
+  return { backup };
+}
+
+export function rewritten(entry, text, launch) {
+  const now = text === null ? null : readServers(entry.format, text).find((s) => s.name === entry.name && s.scope === entry.scope);
+  if (!now) throw new Error(`${entry.name} is no longer in ${entry.file}`);
+  if (JSON.stringify([now.command, now.args ?? []]) !== JSON.stringify([entry.oldCommand, entry.oldArgs])) {
+    throw new Error(`${entry.name} in ${entry.file} changed since it was read`);
+  }
+  return withEntry(entry.format, text, entry, now, repointed(entry, launch));
 }

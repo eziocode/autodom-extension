@@ -29,9 +29,9 @@ computer, which you install with Node.js:
 
 `npm install -g @aswincodes/autodom`
 
-`autodom setup --browser firefox`
+`autodom setup --browsers firefox`
 
-Setup prints the next steps. Start Firefox once before it.
+Setup prints the next steps. Firefox need not have been started before.
 
 **What you get**
 

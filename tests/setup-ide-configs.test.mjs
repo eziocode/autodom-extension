@@ -264,7 +264,7 @@ test("a second run finds nothing", (t) => {
     join(s.home, ".claude.json"),
     json({
       mcpServers: { autodom: { command: "node", args: ["/src/autodom-extension/server/index.js"] } },
-      projects: { "/p": { mcpServers: { "autodom-edge": { command: "npx", args: ["-y", "autodom-server", "--port", "9877"] } } } },
+      projects: { "/p": { mcpServers: { "autodom-edge": { command: "node", args: ["/old/autodom/server/cli.js", "--port", "9877"] } } } },
     }),
   );
   put(join(s.home, ".codex", "config.toml"), '[mcp_servers.autodom]\ncommand = "node"\nargs = [\n  "/src/a/server/index.js",\n  "--port", "9878",\n]\n');

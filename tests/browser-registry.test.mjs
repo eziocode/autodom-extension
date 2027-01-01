@@ -325,3 +325,18 @@ test("a browser that comes back takes its clients back", () => {
   r.link("A", {});
   assert.deepEqual(r.bind("c1"), { instanceId: "A", closed: false });
 });
+
+test("what Firefox says about the add-on is in the list, and an older one says nothing", () => {
+  const { r } = make();
+  r.link("F", { label: "Firefox", about: { install: "temporary", siteAccess: true } });
+  r.link("A", { label: "Chrome" });
+  assert.deepEqual(r.list(), [
+    { instanceId: "F", label: "Firefox", state: "active", hasWindow: true, install: "temporary", siteAccess: true },
+    { instanceId: "A", label: "Chrome", state: "standby", hasWindow: true },
+  ]);
+  r.setAbout("F", { install: "temporary", siteAccess: false });
+  r.setAbout("nobody", { siteAccess: true });
+  assert.equal(r.list()[0].siteAccess, false);
+  r.link("F", { label: "Firefox" });
+  assert.equal("siteAccess" in r.list()[0], false, "a link without it: not known");
+});

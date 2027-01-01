@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -211,12 +211,15 @@ test("jetbrains-mcp-upsert writes both config files idempotently", async () => {
   const script = join(root, "scripts/jetbrains-mcp-upsert.mjs");
   try {
     const args = [script, "--options-dir", options, "--name", "autodom", "--arg", SERVER];
+    await mkdir(options, { recursive: true });
+    await writeFile(join(options, "McpToolsStoreService.xml"), '<application>\n  <component name="McpToolsStoreService">\n    <option name="mine" value="1" />\n  </component>\n</application>\n');
     await execFileAsync(process.execPath, args);
     await execFileAsync(process.execPath, [...args, "--arg", "--port", "--arg", "9877"]);
 
     const store = await readFile(join(options, "McpToolsStoreService.xml"), "utf8");
     const ai = await readFile(join(options, "llm.mcpServers.xml"), "utf8");
     assert.match(store, /McpToolsStoreService/);
+    assert.match(store, /<option name="mine" value="1" \/>/, "other settings in the file stay");
     assert.match(ai, /<option name="name" value="autodom" \/>/);
 
     const servers = JSON.parse(
@@ -237,20 +240,19 @@ test("jetbrains-mcp-upsert writes both config files idempotently", async () => {
   }
 });
 
-test("installers share the JetBrains upsert and use a real health check", async () => {
+test("both installers use a real health check and the same setup", async () => {
   const [sh, ps1] = await Promise.all([
     readFile(join(root, "setup.sh"), "utf8"),
     readFile(join(root, "setup.ps1"), "utf8"),
   ]);
 
   for (const source of [sh, ps1]) {
-    assert.match(source, /jetbrains-mcp-upsert\.mjs/);
+    assert.match(source, /mcp-selftest\.mjs/);
+    assert.match(source, /setup[\\/]cli\.js/);
     // The old Windows health check accepted "Proxy client connected",
     // passing even when the verified instance never became primary.
     assert.doesNotMatch(source, /Proxy client connected/);
+    // Neither may stop a server: one of another AI tool may hold the port.
+    assert.doesNotMatch(source, /\bkill\b|Stop-Process|taskkill/i);
   }
-  assert.match(ps1, /mcp-selftest\.mjs/);
-  // Neither installer may kill a port holder it has not identified.
-  assert.match(sh, /not killing it; AutoDOM will use proxy mode/);
-  assert.match(ps1, /not killing it; AutoDOM will use proxy mode/);
 });

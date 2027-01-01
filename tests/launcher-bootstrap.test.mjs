@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { resolveCommand, ensureAppInstalled, shouldRunPostinstall } from "../launcher/bootstrap.mjs";
+import { installNativeHost } from "../server/native-host-install.js";
 
 const roots = [];
 after(() => {
@@ -41,6 +42,11 @@ test("resolveCommand", () => {
   assert.deepEqual(resolveCommand(["--port", "9877"]), { kind: "server", args: ["--port", "9877"] });
   assert.deepEqual(resolveCommand(["setup", "--no-wait"]), { kind: "setup", args: ["--no-wait"] });
   assert.deepEqual(resolveCommand(["revoke", "--port", "9877"]), { kind: "setup", args: ["--revoke", "--port", "9877"] });
+  assert.deepEqual(resolveCommand(["status"]), { kind: "setup", args: ["--status"] });
+  assert.deepEqual(resolveCommand(["doctor", "--port", "9877"]), { kind: "setup", args: ["--status", "--port", "9877"] });
+  assert.deepEqual(resolveCommand(["uninstall", "--all"]), { kind: "setup", args: ["--uninstall", "--all"] });
+  assert.deepEqual(resolveCommand(["toString"]), { kind: "unknown", args: ["toString"] });
+  assert.equal(resolveCommand(["stauts"]).kind, "unknown");
   assert.equal(resolveCommand(["--postinstall"]).kind, "postinstall");
   assert.equal(resolveCommand(["-v"]).kind, "version");
   assert.equal(resolveCommand(["--help"]).kind, "help");
@@ -279,9 +285,9 @@ test("the postinstall says so when a test lets it out of its folder", () => {
     copyFileSync(join(repo, "server", f), join(app, "server", f));
   }
   writeFileSync(join(app, "extension", "manifest.json"), "{}");
-  const run = (host) =>
+  const run = (host, browsers = "") =>
     spawnSync(process.execPath, [join(repo, "launcher", "autodom.mjs"), "--postinstall"], {
-      env: { ...process.env, npm_config_global: "true", AUTODOM_APP_DIR: app, AUTODOM_TEST_ROOT: allowed, AUTODOM_NATIVE_HOST_HOME: host, AUTODOM_BROWSER_DIRS: "" },
+      env: { ...process.env, npm_config_global: "true", AUTODOM_APP_DIR: app, AUTODOM_TEST_ROOT: allowed, AUTODOM_NATIVE_HOST_HOME: host, AUTODOM_BROWSER_DIRS: browsers },
       encoding: "utf8",
     });
 
@@ -290,9 +296,22 @@ test("the postinstall says so when a test lets it out of its folder", () => {
   assert.match(refused.stderr, /outside the test folder/);
   assert.equal(existsSync(join(root, "host")), false);
 
-  const fine = run(join(allowed, "host"));
-  assert.deepEqual([fine.status, fine.stdout, fine.stderr], [0, "", ""]);
-  assert.ok(existsSync(join(allowed, "host")));
+  // A first install registers the helper nowhere: setup asks for which browsers. One that has it
+  // gets it from the installed app.
+  const host = join(allowed, "host");
+  const browser = join(allowed, "browser");
+  mkdirSync(browser);
+  const wrapper = join(host, process.platform === "win32" ? "native-host.bat" : "native-host.sh");
+  const fine = () => {
+    const r = run(host, browser);
+    assert.deepEqual([r.status, r.stdout, r.stderr], [0, "", ""]);
+  };
+  fine();
+  assert.deepEqual([existsSync(host), readdirSync(browser)], [false, []]);
+  installNativeHost({ serverDir: join(repo, "server"), env: { ...process.env, AUTODOM_NATIVE_HOST_HOME: host, AUTODOM_BROWSER_DIRS: browser } });
+  assert.ok(!readFileSync(wrapper, "utf8").includes(app));
+  fine();
+  assert.ok(readFileSync(wrapper, "utf8").includes(app));
 });
 
 test("postinstall is skipped under sudo, outside a global install, or when switched off", () => {
@@ -314,4 +333,26 @@ test("postinstall also runs when npm reports a global location", () => {
     false,
   );
   assert.equal(shouldRunPostinstall({ uid: 501, env: { npm_config_location: "project" } }), false);
+});
+
+test("a word that is no command prints the help on stderr and starts no server", () => {
+  const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const home = tmp();
+  const env = { ...process.env, HOME: home, USERPROFILE: home, AUTODOM_APP_DIR: join(home, "AutoDOM") };
+  const r = spawnSync(process.execPath, [join(repo, "launcher", "autodom.mjs"), "stauts"], { env, encoding: "utf8" });
+  assert.equal(r.status, 3);
+  assert.equal(r.stdout, "");
+  assert.match(r.stderr, /no command "stauts"[\s\S]*autodom status/);
+  assert.equal(existsSync(join(home, "AutoDOM")), false);
+});
+
+test("commands that only look do not make the AutoDOM folder", () => {
+  const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const home = tmp();
+  const env = { ...process.env, HOME: home, USERPROFILE: home, AUTODOM_APP_DIR: join(home, "AutoDOM") };
+  for (const args of [["status"], ["uninstall", "--all", "--yes"], ["setup", "--dry-run", "--browsers", "none", "--yes"], ["setup", "--help"]]) {
+    const r = spawnSync(process.execPath, [join(repo, "launcher", "autodom.mjs"), ...args], { env, encoding: "utf8" });
+    assert.match(r.stdout, /AutoDOM/, `${args.join(" ")}: ${r.stderr}`);
+    assert.equal(existsSync(join(home, "AutoDOM")), false, args.join(" "));
+  }
 });

@@ -22,12 +22,23 @@
     }
   }
 
+  // How Firefox got this add-on, and whether it may work on every website, for the server's status.
+  async function aboutAddon() {
+    const [self, siteAccess] = await Promise.all([
+      Promise.resolve().then(() => chrome.management.getSelf()).catch(() => null),
+      AutoDOMFirefoxAccess.siteAccess(),
+    ]);
+    // "development": loaded from about:debugging, so it is gone after a restart.
+    return { ...(self?.installType && { install: self.installType === "development" ? "temporary" : "installed" }), siteAccess };
+  }
+
   const { openPrompt, isOpen } = AutoDOMBrowser.panel; // the panel pages connect there in every browser
   const openSidebar = () => chrome.sidebarAction.open();
 
   globalThis.AutoDOMBrowser = {
     engine: "gecko",
     name: () => "Firefox",
+    aboutAddon,
     // Looked up on each use: the file that defines it loads after this one.
     get cdp() {
       return globalThis.AutoDOMFirefoxCdp;

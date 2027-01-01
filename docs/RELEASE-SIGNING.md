@@ -228,7 +228,7 @@ and turn **sign_firefox** on.
 
 Mozilla writes to you when the version is published, or when a reviewer has questions. Once the version is on the page:
 
-- `autodom setup --browser firefox` prints the link by itself; it asks Mozilla for the version.
+- `autodom setup --browsers firefox` prints the link by itself; it asks Mozilla for the version.
 - Install it in a normal Firefox, and check that a Firefox with the version before gets the update.
 - After 10.0.1: take out the sentences about 2.1.0 in `README.md`, `INSTALL.md`, `UPDATES.md`, `enterprise/README.md` and
   `launcher/README.md`, and the sentence "They have never been run" above, if they have.

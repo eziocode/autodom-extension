@@ -67,6 +67,8 @@ test("Windows setup propagates elevated installer failures", async () => {
   assert.match(setup, /\$LASTEXITCODE -ne 0/);
   assert.match(setup, /-PassThru/);
   assert.match(setup, /\$policyProcess\.ExitCode -ne 0/);
+  // Else `.\\setup.ps1 --browsers chrome` would take --browsers for the name.
+  assert.match(setup, /PositionalBinding = \$false/);
 });
 
 test("installer messaging does not promise unverified browser support", async () => {

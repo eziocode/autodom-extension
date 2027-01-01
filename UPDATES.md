@@ -23,8 +23,8 @@ of its own on GitHub Pages. How depends on the browser and on how it was install
 
 ## Chromium (managed install + auto-update)
 
-From a clone, `setup.sh` and `setup.ps1` run the enrollment by themselves. The standalone scripts below are for fleet rollouts or for
-re-enrolling on machines where setup was skipped.
+From a clone, `./setup.sh --company-policy` (Windows: `powershell -ExecutionPolicy Bypass -File .\setup.ps1 -CompanyPolicy`) runs the enrollment; without that option setup
+does not touch policies. The standalone scripts below are for fleet rollouts or for re-enrolling.
 
 ### One-time setup (per machine, as administrator)
 
@@ -126,12 +126,17 @@ the bridge's marker, and when they differ the updater changes the server only. U
 that copy by hand (`git pull` and Reload on the extensions page,
 or load `~/AutoDOM/extension` instead).
 
+**What an update does to your setup:** nothing. AI tools, helper registrations and extension stay as they are, and no
+update needs `autodom setup`. An update adds the helper to no browser that did not have it. Only a
+[skill file](INSTALL.md#the-agent-guide-as-a-skill) is not renewed by an update: `autodom status` says when it is of another
+version, and `autodom setup` renews it.
+
 To move a clone install to the npm install, run `npm install -g @aswincodes/autodom && autodom setup`
 (in Windows PowerShell 5.1, which rejects `&&`, run `npm install -g @aswincodes/autodom`, then `autodom setup`).
-Setup offers to rewrite old IDE entries (with a backup first) and asks the old bridge to stop
-once nothing is using it; its step 2 tells you to remove the AutoDOM you loaded from the old
-folder, then drag the highlighted `extension` folder onto the page. An AutoDOM installed by
-your company stays as it is. See [INSTALL.md](INSTALL.md).
+Setup ticks the AI tools that still start the clone, changes their entries when you confirm (with a backup first), and
+asks the old bridge to stop once nothing is using it. Its steps tell you to remove the AutoDOM you loaded from the old
+folder first. An AutoDOM installed by your company stays as it is. See
+[INSTALL.md](INSTALL.md#moving-from-a-clone).
 
 npm is for the first install only. After `npm install -g @aswincodes/autodom` has copied
 `server/` and `extension/` into `~/AutoDOM`, the bridge keeps that folder
@@ -157,7 +162,7 @@ that Firefox gets from the page has not been tried yet.
 
 - **From 2.1.0 to 10.0.1:** the new version needs more permissions, so Firefox asks you first and keeps 2.1.0 until you
   accept. It also needs the AutoDOM server and its helper: run `npm install -g @aswincodes/autodom`, then
-  `autodom setup --browser firefox`. Your settings stay. The key of an AI provider has to be entered again.
+  `autodom setup --browsers firefox`. Your settings stay. The key of an AI provider has to be entered again.
 - **From a server of version 10.0.0:** the helper there allows another add-on ID. Update AutoDOM; the server
   corrects this when it starts, without `autodom setup`.
 - An add-on cannot ask Firefox to look for updates. The ↻ button in the popup says so; to look now,
@@ -184,7 +189,7 @@ results:
 |---|---|
 | `up to date` | The browser already has the latest published version. |
 | `update → vX.Y.Z` | A newer release exists. It is not ready to apply until Chromium reports a downloaded pending update. |
-| `auto-install blocked` warning | A newer version was found, but the browser did not apply it. Re-run `./setup.sh` to refresh policy enrollment or update manually from the browser extensions page. |
+| `auto-install blocked` warning | A newer version was found, but the browser did not apply it. Run `./setup.sh --company-policy` to refresh policy enrollment, or update manually from the browser extensions page. |
 | `rate-limited` | The browser throttles update checks. Try again in a few minutes. |
 | In Firefox: a message, no label | Firefox updates the add-on by itself. The message says how to look for an update in `about:addons`. |
 | `not supported` | This browser does not expose a programmatic update check. Use the browser's built-in flow instead (`chrome://extensions` → *Update*). |

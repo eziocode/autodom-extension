@@ -6266,11 +6266,22 @@ const _autodomInstanceIdLoaded = new Promise((resolve) => {
     resolve();
   }
 });
+// Only Firefox has something to say here (AutoDOMBrowser.aboutAddon).
+let _aboutAddon = null;
+const _readAboutAddon = async () => void (_aboutAddon = (await AutoDOMBrowser.aboutAddon?.().catch(() => null)) ?? null);
+const _aboutAddonKnown = _readAboutAddon();
+if (AutoDOMBrowser.aboutAddon) {
+  const changed = () => void _readAboutAddon().then(() => {
+    if (ws && ws.readyState === WebSocket.OPEN && isConnected) ws.send(_keepaliveMsg());
+  });
+  chrome.permissions?.onAdded?.addListener(changed);
+  chrome.permissions?.onRemoved?.addListener(changed);
+}
 function _keepaliveMsg() {
   // features: what the bridge may rely on this extension to do.
   const msg = { type: "KEEPALIVE", features: ["domains", "approvals"] };
   if (_autodomInstanceId) msg.instanceId = _autodomInstanceId;
-  msg.browser = { name: _browserName(), hasWindow: _hasNormalWindow };
+  msg.browser = { name: _browserName(), hasWindow: _hasNormalWindow, ..._aboutAddon };
   return JSON.stringify(msg);
 }
 
@@ -6282,7 +6293,7 @@ const FIRST_KEEPALIVE_ID_WAIT_MS = 2000;
 function _sendFirstKeepalive(socket) {
   let idTimer = null;
   const idOrTimeout = Promise.race([
-    _autodomInstanceIdLoaded,
+    Promise.all([_autodomInstanceIdLoaded, _aboutAddonKnown]),
     new Promise((resolve) => {
       idTimer = setTimeout(resolve, FIRST_KEEPALIVE_ID_WAIT_MS);
     }),

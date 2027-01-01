@@ -84,7 +84,7 @@ typed text or page content, off with `AUTODOM_SITE_MEMORY=off`
 `waits`, `errors`, `sessions`, `tools`, `code-mode`) returns a short how-to, each topic
 under 1,500 characters. The same text is exposed as MCP resources
 (`autodom://guide/<topic>`), as the `autodom_task` prompt, and as a skill file
-(`skills/autodom/SKILL.md`, see [INSTALL.md](../INSTALL.md#optional-the-agent-guide-as-a-skill)). It is generated from
+(`skills/autodom/SKILL.md`, see [INSTALL.md](../INSTALL.md#the-agent-guide-as-a-skill)). It is generated from
 `server/guide.js`; change it there and run `node scripts/build-skill.mjs`.
 
 ## Which arguments are accepted
@@ -132,7 +132,7 @@ MCP entry.
 | `AUTODOM_ISOLATION` | `1` | `0`: no sessions and no tab groups; calls follow the active tab |
 | `AUTODOM_SESSIONS` | one per conversation | `single`: one shared session per server process; no call needs an id |
 | `AUTODOM_ISOLATION_IDLE_MS` | `1800000` | Idle time before an unfinished session ends and its tabs are closed (30 min); `0` disables |
-| `AUTODOM_HOME` | `~/.autodom` | Workflow mirrors, exports, audit log, tool error log |
+| `AUTODOM_HOME` | `~/.autodom` | Workflow mirrors, exports, audit log, tool error log, and `setup.json`: what `autodom setup` wrote |
 | `AUTODOM_SITE_MEMORY` | on | `off`: keep nothing about sites and add no `site_notes` hints. Files live in `<AUTODOM_HOME>/sites/`; see [SECURITY.md](../SECURITY.md#site-memory). |
 | `AUTODOM_PROVIDER_EFFORT` | default | Chat providers the bridge calls itself: `low` (temperature 0.2, 2,048 reply tokens, Ollama context 4,096) or `high`. Claude models get `output_config.effort` and never a temperature; OpenAI reasoning models get `reasoning_effort`. |
 | `AUTODOM_PROVIDER_TEMPERATURE` | model default | 0-2, for OpenAI-compatible and Ollama models. |

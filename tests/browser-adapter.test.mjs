@@ -306,7 +306,7 @@ test("tools that need the DevTools protocol say so on Firefox, at once", async (
 
 // A Firefox (or, with gecko: false, a Chromium) worker with scripted sockets and helper.
 // delay(ms) may shorten the worker's own timers.
-function linkEnv({ gecko = true, helper, helperMs = 0, delay = (ms) => ms } = {}) {
+function linkEnv({ chromeSetup, gecko = true, helper, helperMs = 0, delay = (ms) => ms } = {}) {
   const sockets = [];
   const native = [];
   class Socket {
@@ -354,6 +354,7 @@ function linkEnv({ gecko = true, helper, helperMs = 0, delay = (ms) => ms } = {}
     setup(chrome) {
       chrome.runtime.onInstalled = event();
       chrome.permissions = { contains: async () => true };
+      chromeSetup?.(chrome);
       chrome.runtime.sendMessage = async (m) => void messages.push(plain(m));
       chrome.runtime.sendNativeMessage = (_host, msg, cb) => {
         native.push(plain(msg));
@@ -409,6 +410,37 @@ test("on Firefox the link answers the bridge's challenge, and counts only once t
   await until(() => socket.sent.some((m) => m.type === "PONG"), "an answer to a normal message");
   const shown = JSON.stringify([await env.status(), env.messages, env.logged]);
   for (const secret of [CHALLENGE, PROOF, EXPECT, mine]) assert.equal(shown.includes(secret), false, "not shown or logged");
+});
+
+test("Firefox says with the link how it got the add-on and whether it may use websites, and again when that changes", async () => {
+  const changed = { onAdded: event(), onRemoved: event() };
+  let access = true;
+  for (const [installType, install] of [["development", "temporary"], ["normal", "installed"], ["admin", "installed"], [null, undefined]]) {
+    access = true;
+    const env = linkEnv({
+      helper: proves,
+      chromeSetup: (chrome) => {
+        chrome.permissions = { contains: async () => access, ...changed };
+        chrome.management = { getSelf: async () => (installType ? { installType } : {}) };
+      },
+    });
+    const socket = await firstSocket(env);
+    socket.open();
+    socket.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
+    await until(() => socket.sent.length, "the proof");
+    socket.receive({ type: "LINK_OK", proof: EXPECT });
+    const hello = await until(() => socket.sent.find((m) => m.type === "KEEPALIVE"), "a KEEPALIVE");
+    assert.equal(hello.browser.install, install);
+    assert.equal(hello.browser.siteAccess, true);
+    access = false;
+    changed.onRemoved.fire({ origins: ["<all_urls>"] });
+    await until(() => socket.sent.some((m) => m.type === "KEEPALIVE" && m.browser.siteAccess === false), "the change");
+  }
+});
+
+test("Chromium reports neither: its first frame is what it was", async () => {
+  const { browser } = adapter(CHROMIUM);
+  assert.equal(browser.aboutAddon, undefined);
 });
 
 test("on Firefox several connect requests during the sign-in open one socket", async () => {

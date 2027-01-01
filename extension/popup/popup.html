@@ -613,6 +613,7 @@
                             <span class="section-label">Connect your tools</span>
                         </div>
                         <div class="field-stack">
+                            <p class="field-hint"><code>autodom setup</code> does this for you. By hand:</p>
                             <label class="field-label" for="toolSelect">Tool</label>
                             <select id="toolSelect" class="config-input"></select>
                             <p class="field-hint config-where" id="toolWhere"></p>
@@ -630,6 +631,7 @@
                         <details class="config-details" id="otherBrowserDetails">
                             <summary>Add AutoDOM to another browser</summary>
                             <ol class="config-steps">
+                                <li>Run <code>autodom setup</code> (from a clone: <code>./setup.sh</code>) and tick the browser. Without this it cannot link. Setup also opens the folder and the page for the next steps.</li>
                                 <li>Open the browser's extensions page and turn on Developer mode.</li>
                                 <li>Drag the <code>extension</code> folder onto that page, or press Load unpacked and choose it.</li>
                                 <li>Done. AutoDOM shows up in the browser's extension list.</li>
@@ -641,7 +643,6 @@
                                 </div>
                                 <pre class="config-code" id="extensionDirPath">~/AutoDOM/extension</pre>
                             </div>
-                            <p class="field-hint">Or run: <code>autodom setup</code></p>
                         </details>
                     </section>
 
@@ -650,7 +651,7 @@
                             <summary>Move to the npm install</summary>
                             <ol class="config-steps">
                                 <li>
-                                    <span>Run this. It asks before changing your IDE settings and keeps a backup.</span>
+                                    <span>Run this. It ticks the tools that still start the old folder, asks before it changes them and keeps a backup.</span>
                                     <div class="config-block">
                                         <div class="config-block-header">
                                             <span class="config-block-label">Run in a terminal</span>

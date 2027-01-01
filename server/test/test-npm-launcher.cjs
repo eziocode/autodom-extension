@@ -2,7 +2,7 @@
 // and run the installed `autodom` command.
 //
 //   1. `npm install -g --prefix <t>/prefix <t>/pkg` → the bin exists; the postinstall copied the
-//      server into AUTODOM_APP_DIR and registered the helper for the one pre-created browser folder.
+//      server into AUTODOM_APP_DIR and registered the helper nowhere: setup asks for which browsers.
 //   2. `autodom --version` prints the launcher and app versions.
 //   3. `autodom --port P` serves a tools/call through a fake browser; stdout carries only
 //      JSON-RPC lines; the running server is <AUTODOM_APP_DIR>/server/index.js, and no server
@@ -14,6 +14,8 @@
 //   8. `autodom setup --browser none` waits, and ends when a fake browser links: "Linked: Chrome".
 //   9. An old entry in HOME's `.cursor/mcp.json` and no terminal: `autodom setup --no-wait` names
 //      it and leaves the file's bytes as they were.
+//  10. `autodom setup --clients codex --yes`, `status` and `uninstall`; an unknown command exits 3.
+//  11. `autodom setup` that ends after it made the AutoDOM folder says that it made it.
 //
 // Nothing outside one temporary folder is written: HOME, the app folder, the data folder, the
 // helper's home, the browser folders, TMPDIR (the bridge lock), the npm prefix, cache and
@@ -335,11 +337,8 @@ async function main() {
     return fail("the postinstall did not copy the package's dependencies into the app's server");
   }
   const manifest = path.join(D.browser, "NativeMessagingHosts", "com.autodom.bridge.json");
-  if (!fs.existsSync(manifest)) return fail(`the postinstall did not register the helper at ${manifest}`);
-  if ((await registeredServerDir()) !== path.join(D.app, "server")) {
-    return fail(`the helper names ${await registeredServerDir()}, not the app's server`);
-  }
-  ok(1, "npm install -g → bin installed; postinstall created the app folder and registered the helper");
+  if (fs.existsSync(manifest) || fs.existsSync(D.nativeHome)) return fail("a first install registered the helper before setup asked for which browsers");
+  ok(1, "npm install -g → bin installed; postinstall created the app folder and registered no helper");
 
   // 2 ── --version
   const version = cp.execFileSync(BIN, ["--version"], { env: ENV, encoding: "utf8" }).trim();
@@ -422,7 +421,7 @@ async function main() {
   const extDir = path.join(D.app, "extension");
   const s7 = await startSetup(["--no-wait", "--browser", "none", "--port", String(PORT)]).done;
   if (s7.code !== 0) return fail(`autodom setup --no-wait exited ${s7.code}\n${s7.out}\n${s7.err}`);
-  for (const want of ["AutoDOM setup", extDir, "Turn on Developer mode"]) {
+  for (const want of ["AutoDOM setup", extDir, "Turn on Developer mode", manifest]) {
     if (!s7.out.includes(want)) return fail(`autodom setup did not print ${JSON.stringify(want)}:\n${s7.out}`);
   }
   if (/Folder opened|Path copied|extensions page opened/.test(s7.out)) {
@@ -448,8 +447,8 @@ async function main() {
   const s8 = await setup.done;
   if (process.env.AUTODOM_TEST_SHOW_OUTPUT) console.log(s8.out.replace(/^/gm, "    | "));
   if (s8.code !== 0) return fail(`autodom setup exited ${s8.code}\n${s8.out}\n${s8.err}`);
-  if (!s8.out.includes("✓ Linked: Chrome. You're done.")) return fail(`autodom setup did not report the link:\n${s8.out}`);
-  ok(8, "autodom setup → a browser links two seconds later → \"✓ Linked: Chrome. You're done.\"");
+  if (!s8.out.includes("✓ Linked: Chrome")) return fail(`autodom setup did not report the link:\n${s8.out}`);
+  ok(8, "autodom setup → a browser links two seconds later → \"✓ Linked: Chrome\"");
 
   // 9 ── an old IDE entry and no terminal: named, never rewritten
   fs.writeFileSync(path.join(T, "clone", "server", "index.js"), "// stand-in clone\n");
@@ -462,13 +461,34 @@ async function main() {
   fs.writeFileSync(cursorFile, cursorBytes);
   const s9 = await startSetup(["--no-wait", "--browser", "none", "--port", String(PORT)]).done;
   if (s9.code !== 0) return fail(`autodom setup with an old entry exited ${s9.code}\n${s9.out}\n${s9.err}`);
-  if (!s9.out.includes('Run "autodom setup" in a terminal')) {
+  if (!/Cursor still starts an old AutoDOM folder[^\n]*run "autodom setup" in a terminal/.test(s9.out)) {
     return fail(`autodom setup without a terminal did not name the old entry:\n${s9.out}`);
   }
   if (!fs.readFileSync(cursorFile).equals(cursorBytes)) return fail(`autodom setup without a terminal changed ${cursorFile}`);
   const leftovers = fs.readdirSync(cursorDir).filter((f) => f !== "mcp.json");
   if (leftovers.length) return fail(`autodom setup without a terminal left ${leftovers.join(", ")} in ${cursorDir}`);
   ok(9, "an old .cursor/mcp.json entry, no terminal → named, the file's bytes unchanged");
+
+  // 10 ── the new commands through the npm launcher, and a word that is no command
+  const command = (...args) => cp.spawnSync(BIN, args, { env: SETUP_ENV, encoding: "utf8", timeout: 60000 });
+  const set = command("setup", "--clients", "codex", "--yes");
+  const codexFile = path.join(D.home, ".codex", "config.toml");
+  if (!fs.existsSync(codexFile) || !/command = "autodom"/.test(fs.readFileSync(codexFile, "utf8"))) return fail(`autodom setup --clients codex --yes did not add the entry:\n${set.stdout}${set.stderr}`);
+  const looked = command("status", "--port", String(PORT));
+  if (!/AutoDOM status[\s\S]*Codex/.test(looked.stdout)) return fail(`autodom status said:\n${looked.stdout}${looked.stderr}`);
+  const taken = command("uninstall", "--clients", "codex", "--yes");
+  if (taken.status !== 0 || fs.existsSync(codexFile)) return fail(`autodom uninstall exited ${taken.status}:\n${taken.stdout}${taken.stderr}`);
+  const wrong = command("stauts");
+  if (wrong.status !== 3 || wrong.stdout) return fail(`autodom stauts exited ${wrong.status} with ${JSON.stringify(wrong.stdout)}`);
+  ok(10, "autodom setup --clients, status and uninstall work through the launcher; an unknown command exits 3");
+
+  // 11 ── setup that ends at once, where it has just made the AutoDOM folder, says that it did
+  const fresh = path.join(T, "Fresh");
+  const ended = cp.spawnSync(BIN, ["setup"], { env: { ...SETUP_ENV, AUTODOM_APP_DIR: fresh }, encoding: "utf8", timeout: 60000 });
+  if (ended.status !== 3 || !fs.existsSync(path.join(fresh, "server", "index.js")) || !ended.stdout.includes(`AutoDOM was copied to ${fresh}`) || ended.stdout.includes("Nothing was changed")) {
+    return fail(`autodom setup without a terminal exited ${ended.status}:\n${ended.stdout}${ended.stderr}`);
+  }
+  ok(11, "autodom setup that stops after it made the AutoDOM folder says so");
 
   for (const l of [l1, l2, l3, l4]) {
     const extra = onlyJsonRpc(l);
