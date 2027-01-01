@@ -305,26 +305,6 @@ console.log(${JSON.stringify(steps.map((s) => JSON.stringify(s)))}[n] ?? "");`, 
   assert.deepEqual(over, [sent.clientId]);
 });
 
-test("the chat's short way for \"open <address>\" hears which window the user wants", async (t) => {
-  const bridge = await startBridge(({ params }) => ({ success: true, url: params.url, __private: false }), { AUTODOM_AUDIT: "0" });
-  t.after(() => bridge.stop());
-  let id = 0;
-  for (const [text, url, incognito] of [
-    ["open https://a.test/ in incognito", "https://a.test/", true],
-    ["Open a.test in a private window.", "https://a.test", true],
-    ["go to a.test/in in an InPrivate tab", "https://a.test/in", true],
-    ["open a.test in the normal window", "https://a.test", false],
-    ["open https://a.test/incognito", "https://a.test/incognito", undefined],
-  ]) {
-    const mine = ++id;
-    const reply = new Promise((r) => bridge.ws.on("message", (data) => { const m = JSON.parse(String(data)); if (m.type === "AI_CHAT_RESPONSE" && m.id === mine) r(m); }));
-    bridge.send({ type: "AI_CHAT_REQUEST", id: mine, text, context: {}, conversationHistory: [] });
-    await reply;
-    const { params } = bridge.frames.filter((f) => f.tool === "navigate").at(-1);
-    assert.deepEqual([params.url, params.incognito, params.incognitoReason], [url, incognito, incognito === undefined ? undefined : "user asked"], text);
-  }
-});
-
 test("a scheduled script that comes through a second server is unattended for the browser too", async (t) => {
   const bridge = await startBridge(() => ({ success: true, __private: false }), { AUTODOM_AUDIT: "0" });
   t.after(() => bridge.stop());

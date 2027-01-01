@@ -6643,10 +6643,27 @@
   }
 
   // ─── Natural Language → Tool Mapping ───────────────────────
+  // "open <address>", without a model: { url, incognito?, incognitoReason? }, false for any other
+  // sentence that begins like that, null for the rest. It must be one address, alone or with a wish
+  // for a window that is understood to its last word: nothing else the user says may be lost, turned
+  // round or become part of the address. The same function is in server/index.js (tests/chat-open.test.mjs).
+  function openRequest(text) {
+    const said = /^(?:go to|navigate to|open)\s+(.*)$/is.exec(String(text || "").trim())?.[1];
+    if (said === undefined) return null;
+    const wish = /^(\S+?)(?:,?\s+please)?(?:\s+in\s+(?:(?:an?|the|my)\s+)?(?:new\s+)?(incognito|private|inprivate|normal|regular)(?:\s+browsing)?(?:\s+(?:window|tab|mode))?(?:,?\s+please)?[.!]?)?$/i.exec(said);
+    const address = wish?.[1] ?? "";
+    const isUrl = /^https?:\/\/\S+$/i.test(address);
+    if (!isUrl && !/^(?:localhost|[\p{L}\p{N}_-]+(?=:\d|\/)|[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+)\.?(?::\d+)?(?:[/?#]\S*)?$/iu.test(address)) return false;
+    const kind = wish[2];
+    return { url: isUrl ? address : `https://${address}`, ...(kind && { incognito: !/normal|regular/i.test(kind), incognitoReason: "user asked" }) };
+  }
+
   // Local fallback when AI agent is not available
   function parseNaturalLanguage(text) {
     const lower = text.toLowerCase().trim();
 
+    const asked = openRequest(text);
+    if (asked !== null) return asked && { tool: "navigate", params: asked };
     if (
       lower.includes("screenshot") ||
       lower.includes("capture") ||
@@ -6675,15 +6692,6 @@
         params: {},
         displayName: "Page info",
       };
-    }
-    if (
-      lower.startsWith("go to ") ||
-      lower.startsWith("navigate to ") ||
-      lower.startsWith("open ")
-    ) {
-      const url = text.replace(/^(go to|navigate to|open)\s+/i, "").trim();
-      const fullUrl = url.startsWith("http") ? url : `https://${url}`;
-      return { tool: "navigate", params: { url: fullUrl } };
     }
     if (lower.startsWith("click ")) {
       const target = text.substring(6).trim();

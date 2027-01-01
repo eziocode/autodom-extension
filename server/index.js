@@ -4549,17 +4549,32 @@ async function _heuristicIntentAccessibility(ctx) {
   return responseText;
 }
 
+// "open <address>", without a model: { url, incognito?, incognitoReason? }, false for any other
+// sentence that begins like that, null for the rest. It must be one address, alone or with a wish
+// for a window that is understood to its last word: nothing else the user says may be lost, turned
+// round or become part of the address. The same function is in extension/content/chat-panel.js (tests/chat-open.test.mjs).
+function openRequest(text) {
+  const said = /^(?:go to|navigate to|open)\s+(.*)$/is.exec(String(text || "").trim())?.[1];
+  if (said === undefined) return null;
+  const wish = /^(\S+?)(?:,?\s+please)?(?:\s+in\s+(?:(?:an?|the|my)\s+)?(?:new\s+)?(incognito|private|inprivate|normal|regular)(?:\s+browsing)?(?:\s+(?:window|tab|mode))?(?:,?\s+please)?[.!]?)?$/i.exec(said);
+  const address = wish?.[1] ?? "";
+  const isUrl = /^https?:\/\/\S+$/i.test(address);
+  if (!isUrl && !/^(?:localhost|[\p{L}\p{N}_-]+(?=:\d|\/)|[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+)\.?(?::\d+)?(?:[/?#]\S*)?$/iu.test(address)) return false;
+  const kind = wish[2];
+  return { url: isUrl ? address : `https://${address}`, ...(kind && { incognito: !/normal|regular/i.test(kind), incognitoReason: "user asked" }) };
+}
+
 async function _heuristicIntentNavigate(ctx) {
-  const { lower, text, toolCalls } = ctx;
-  if (!(lower.startsWith("go to ") || lower.startsWith("navigate to ") || lower.startsWith("open "))) return null;
-  const said = text.replace(/^(go to|navigate to|open)\s+/i, "").trim();
-  // "… in incognito", "… in a private window", "… in the normal window"
-  const [, url, kind] = /^(.*?)\s+in\s+(?:an?\s+|the\s+|my\s+)?(incognito|private|inprivate|normal|regular)(?:\s+(?:window|tab|mode))?[.!]?$/i.exec(said) || [null, said];
-  const fullUrl = url.startsWith("http") ? url : `https://${url}`;
-  const result = await callExtensionTool("navigate", { url: fullUrl, ...(kind && { incognito: !/normal|regular/i.test(kind), incognitoReason: "user asked" }) });
+  const { text, toolCalls } = ctx;
+  const asked = openRequest(text);
+  if (!asked) {
+    ctx.handOn = asked === false; // not to the short ways below either
+    return null;
+  }
+  const result = await callExtensionTool("navigate", asked);
   toolCalls.push({ tool: "navigate" });
   return result?.success
-    ? `Navigated to ${result.url || fullUrl}. Page title: "${result.title || "loading..."}"`
+    ? `Navigated to ${result.url || asked.url}. Page title: "${result.title || "loading..."}"`
     : `Navigation result: ${JSON.stringify(result)}`;
 }
 
@@ -4622,12 +4637,12 @@ function _heuristicIntentAutomationRefusal(ctx) {
 }
 
 const _HEURISTIC_INTENT_HANDLERS = [
+  _heuristicIntentNavigate, // first: "open a.test/screenshot" is an address
   _heuristicIntentScreenshot,
   _heuristicIntentDomState,
   _heuristicIntentPageInfo,
   _heuristicIntentSummarize,
   _heuristicIntentAccessibility,
-  _heuristicIntentNavigate,
   _heuristicIntentClick,
   _heuristicIntentScroll,
   _heuristicIntentExtractText,
@@ -4664,6 +4679,7 @@ async function _runHeuristicAiChatPath({
   }
   const ctx = { socket, id, text, lower, context, effectiveContext, effectiveProvider, toolCalls, preferIdeAi };
   for (const handler of _HEURISTIC_INTENT_HANDLERS) {
+    if (ctx.handOn && handler !== _heuristicIntentAutomationRefusal) continue;
     const responseText = await handler(ctx);
     if (responseText !== null && responseText !== undefined) {
       return { responseText };
@@ -6933,6 +6949,8 @@ function isPageValueExtractionRequest(lowerText) {
 function shouldPreferLocalBrowserHeuristic(lowerText) {
   const lower = String(lowerText || "");
   if (isRichPageAnalysisIntent(lower)) return false;
+  const asked = openRequest(lower);
+  if (asked !== null) return asked !== false;
   return (
     lower.includes("screenshot") ||
     lower.includes("capture") ||
@@ -6943,9 +6961,6 @@ function shouldPreferLocalBrowserHeuristic(lowerText) {
     lower.includes("page details") ||
     lower.includes("what page") ||
     lower.includes("where am i") ||
-    lower.startsWith("go to ") ||
-    lower.startsWith("navigate to ") ||
-    lower.startsWith("open ") ||
     lower.startsWith("click ") ||
     lower.includes("scroll down") ||
     lower.includes("scroll up") ||
