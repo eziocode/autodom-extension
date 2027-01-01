@@ -478,7 +478,8 @@ async function status(o, opts, ctx) {
     const browsers = [];
     for (const [a, c] of scopes(ctx, areas.filter((x) => x.kind === kind))) {
       const { present, state, detail } = a.detect(c);
-      const noted = ctx.record.of(keyOf(a)).length > 0;
+      // A skill file is noted for all projects or for one: what is set up there is not missed here.
+      const noted = ctx.record.of(keyOf(a)).some((n) => kind !== "skill" || (n.scope === c.scope && (c.scope !== "project" || n.target.startsWith(join(c.project, sep)))));
       if (state === "none" && !noted && (!present || c.scope === "project")) continue;
       // Not set up is no fault. Neither is a file that cannot be read, or an entry of somebody else's,
       // where setup never added anything.
