@@ -4,37 +4,11 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
-## Unreleased
-
-- **Agents can work in incognito and private windows,** in Chromium browsers and Firefox, once you allow it for
-  AutoDOM ([how](INSTALL.md#incognito-and-private-windows)). Say "in incognito", or let the agent choose it for a
-  task that needs a logged-out state; the reply gives the reason. Normal windows stay the default.
-- **New parameters** `incognito` and `incognitoReason` on `navigate`, `open_new_tab`, `browser_navigate` and
-  `browser_tabs`, also for AutoDOM's own chat ("open example.com in incognito"). Calls without them work as before, with one difference: if you are in
-  an incognito window when the work starts, and AutoDOM is allowed there, it goes on in incognito and says so.
-  Scheduled runs never do that.
-- **Nothing about incognito tabs is saved,** neither in files nor in the extension's storage
-  ([details](SECURITY.md#incognito-windows)).
-- **With access allowed, agents see title and address of your private tabs** when they list tabs, now marked
-  `incognito: true`. AutoDOM does not write them down.
-- **The logs say less where AutoDOM does not know yet which window a call belongs to:** time, tool, tier and
-  decision in the audit log, time and tool in the log of failed calls. That is so for the first call of a session
-  if the browser does not answer it, or if it is refused before. A call without its session id is logged with the
-  tool and the error's code. Everything else about normal windows is logged as before.
-- **A call that runs while the extension is started again is answered as soon as its session is known to be over,**
-  with the reason, and no longer only after 30 seconds.
-- **The record of a `run_code` run that comes before a session's first call to the browser is written after that
-  call.** If the session never makes one, there is no record.
-- **If the server stops while an approved call runs, `run_code {resume}` does not make that call again.** It says
-  that the last call may or may not have been done. Until now it asked for the same approval once more. The same
-  holds for a call that another part of the script makes while one waits for approval. A script that only waited
-  can be resumed as before.
-- **The task's name is not kept if the extension restarts before the session's first tab.**
-
 ## 10.0.0
 
-Every conversation now works in tabs of its own, and AutoDOM runs in Firefox. On the way many faults were fixed
-that Chromium users had too. The update itself needs no step in most setups, but three things change for agents.
+Every conversation now works in tabs of its own, AutoDOM runs in Firefox, and it can work in incognito and private
+windows. On the way many faults were fixed that Chromium users had too. The update itself needs no step in most
+setups, but three things change for agents, and one for scripts that read AutoDOM's logs.
 
 **What breaks:**
 
@@ -48,6 +22,10 @@ that Chromium users had too. The update itself needs no step in most setups, but
 - **Some calls that said "success" are errors now,** because nothing had happened: checkboxes, radios and
   options that `fill_form` could not set, selectors that are not valid, a batch with a failed step, and a
   workflow whose "check" step did not hold.
+- **The logs and the records of `run_code` runs have less in a few cases.** If the first call of a session is
+  refused or gets no answer, the audit log has its time, tool, tier and decision only, and the log of failed calls
+  its time and tool. A script that never calls the browser leaves no record if its session does not either.
+  What was done in incognito is not in them.
 
 **How to update:**
 
@@ -110,10 +88,21 @@ that Chromium users had too. The update itself needs no step in most setups, but
 - A hidden tab has its real size back as soon as it is reset. A size you asked the chat for stays until you
   reset it, also when the server is gone.
 
-### Incognito windows
+### Incognito and private windows
 
+- **Agents can work in incognito and private windows,** in Chromium browsers and Firefox, once you allow it for
+  AutoDOM ([how](INSTALL.md#incognito-and-private-windows)). Say "in incognito", or let the agent choose it for a
+  task that needs a logged-out state; the reply gives the reason. AutoDOM's own chat can do it too: "open
+  example.com in incognito".
+- **New parameters** `incognito` and `incognitoReason` on `navigate`, `open_new_tab`, `browser_navigate` and
+  `browser_tabs`.
+- **If nobody says which window, it is the kind you used last when the work starts.** If that was an incognito one
+  and AutoDOM is allowed there, the work goes on in incognito, and the reply says so. Scheduled runs never do that.
 - **Tools on an incognito tab use its own cookies and never your normal login.**
-- **A new session opens in a normal window,** also when an incognito one was used last.
+- **Nothing about incognito tabs is saved,** neither in files nor in the extension's storage
+  ([details](SECURITY.md#incognito-windows)).
+- **With access allowed, agents see title and address of your private tabs** when they list tabs. Each entry says
+  whether it is `incognito`. AutoDOM does not write them down.
 
 ### Clicking, typing and forms
 
@@ -171,7 +160,10 @@ that Chromium users had too. The update itself needs no step in most setups, but
   A tab another session holds, or one of yours, answers `TAB_IN_USE`.
 - **After a crash of the server, `run_code {resume}` never does an approved action a second time.** It says that
   the last call may or may not have been done. Before, it asked once more, and in a few cases did not even ask.
-  If a script's record cannot be written, for example on a full disk, an approved action is not done either.
+  The same holds for a call that another part of the script made at that moment. If a script's record cannot be
+  written, for example on a full disk, an approved action is not done either.
+- **When the extension restarts while a call runs,** the call is answered as soon as its session is known to be
+  over, with the reason. Before, it ran into its time limit.
 - **A page you opened is never closed or left by an agent.** Open one in a tab the agent created
   and the tab is yours: it leaves the group and stays open. **Changed:** `close_tab {force:true}` no
   longer closes a tab you lent with `pin_tab`; it goes back to you.

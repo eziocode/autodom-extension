@@ -28,16 +28,16 @@ looked at after.
   the user was in when the session started (`frontIsPrivate`, `lastWindow`: never one AutoDOM made itself).
   Also for clients without a session id, isolation off and the chat (`_modeClient`, `beginWork`; one answer is one
   work, in `works`, never stored; `endWork`, `CLIENT_WORK_OVER`). A scheduled script
-  comes with `unattended` and is normal unless it asks. A session restored without a mode is normal; one of 10.0.0
-  with `isPrivate` is private.
+  comes with `unattended` and is normal unless it asks. A session restored without a mode is normal; one from
+  an older build with `isPrivate` is private.
   A change needs a reason. `adoptTab` sets it to the kind of the tab. Errors `INCOGNITO_OFF`, `_REASON`,
   `_FAILED`, `_LOST`; `_codedErrorResult` passes them on with `stop`.
 - **Opening:** `openTab(url, {incognito, clientId})`, one after the other. The window of the session's group,
   of its own tab, the last of that kind, or a new one, which closes with its last tab
   (`made`, `mayClose`). `ofKind` closes a tab that landed in the wrong kind. One group per kind (`groupId`,
   `privateGroupId`).
-- **Default:** only what is known to be normal is written; a session known to be normal keeps all it kept in
-  10.0.0 (`tests/e2e/kept.mjs` compares). Not known yet: held back in memory and written once it is known
+- **Default:** only what is known to be normal is written; a session known to be normal keeps all it kept
+  before there was incognito support (`tests/e2e/kept.mjs` compares two versions). Not known yet: held back in memory and written once it is known
   (`_unsavedRuns`, `onNormal`; in the extension `onKnown`). It never deletes a file. Unknown tab, session without a mode while the user was in
   incognito, reader from before a restart (`blindReaders`): no.
 - **Extension, before a write:** `mayStore({tabId, clientId, data})`, for what a call asks to be saved `_mayKeep(ctx)`

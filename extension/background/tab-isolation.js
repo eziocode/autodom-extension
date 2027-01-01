@@ -426,8 +426,8 @@
       task: raw.task || null,
       site: raw.site || null,
       title: raw.title || null,
-      // One without a mode had no tab yet, or is from before there were modes: 10.0.0 noted
-      // only that a session had an incognito tab.
+      // One without a mode had no tab yet, or is from a build before there were modes,
+      // which noted only that a session had an incognito tab.
       mode: raw.isPrivate === true ? "incognito" : "normal",
       reason: raw.isPrivate === true ? PINNED_REASON : null,
       groupId: raw.groupId ?? null,

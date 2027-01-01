@@ -577,7 +577,7 @@ test("of an incognito session only the id is stored, and after a restart it is t
   assert.equal((await next.Tab.createOwnedTab("plain", { incognito: false })).windowId, 1);
 });
 
-test("after an update or a restart: a session without a mode is a normal one, and one of 10.0.0 that had an incognito tab is private", async () => {
+test("after an update or a restart: a session without a mode is a normal one, and one from an older build that had an incognito tab is private", async () => {
   for (const [isPrivate, expected] of [[false, 1], [true, 2]]) {
     const env = withWindows({ 1: {}, 2: { incognito: true } }, 2); // the user is in incognito just now
     const tab = isPrivate ? 2000 : 1000;
