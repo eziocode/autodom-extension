@@ -9,8 +9,9 @@ complete when the code stores or sends something new.
 The summary, the description and the privacy policy belong to the page. Release notes belong to one version.
 Release notes and privacy policy are plain text and shown as they are: no Markdown, and each paragraph is one line.
 
-The page says so far that the add-on works on Android and handles no data. From 10.0.1 on neither is so: this
-version is for Firefox on computers, and it declares its data in its manifest.
+The page was made for 2.1.0. It said that the add-on works on Android and handles no data. From 10.0.1 on neither is so:
+this version is for Firefox on computers, and it declares its data in its manifest. Enter these texts **before** you
+submit a version, so that a reviewer never finds texts that do not fit it.
 
 ## Summary
 

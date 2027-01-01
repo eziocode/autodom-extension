@@ -155,6 +155,9 @@ The first tagged release will overwrite the file with the real entry.
 
 ## 5. The Firefox add-on
 
+> **Do not submit anything now.** On 1 January 2027 Mozilla turned the page off after a review by hand. Wait until
+> that is settled. A new add-on or another ID would be a way around that decision, so neither is an option.
+
 Firefox users get AutoDOM from [its page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/). A release of
 AutoDOM sends nothing there: you submit the add-on of a released version yourself, when you want. Mozilla
 checks it, signs it and publishes it. It may review it by hand, before that (which can take days) or later.
@@ -166,11 +169,12 @@ last one.
 ### Before each submission
 
 1. Release the version as usual (Prepare Release), and let that finish.
-2. Read [`FIREFOX-REVIEW-NOTES.md`](FIREFOX-REVIEW-NOTES.md), the notes for the reviewers. Keep it true and under
-   3000 characters.
+2. Read [`FIREFOX-REVIEW-NOTES.md`](FIREFOX-REVIEW-NOTES.md), the notes for the reviewers. Keep it true and within
+   3000 characters. Mozilla counts each line break as two; `tests/firefox-updates.test.mjs` does the same.
 3. [`FIREFOX-LISTING.md`](FIREFOX-LISTING.md) needs a section `## Release notes X.Y.Z` in the released tag.
-4. For 10.0.1 only: enter the summary, the description and the privacy policy of that file on the developer pages.
-   They are not part of a version, and the page says something else so far.
+4. **The page first, then the version.** Compare the summary, the description and the privacy policy on the developer
+   pages with that file, and enter what differs. They are not part of a version. A reviewer who looks in between finds
+   texts that do not fit the add-on.
 
 ### By hand (no keys needed)
 
@@ -181,14 +185,17 @@ last one.
    node scripts/build-extensions.mjs      # makes dist/autodom-firefox-X.Y.Z.zip
    ```
 
-2. Sign in with the account that owns the add-on and open
+2. Pack the source, which step 6 needs: `extension/`, `scripts/build-extensions.mjs`, `scripts/build-chrome.sh`,
+   `scripts/firefox-manifest.mjs` and a `BUILD.md` with the command of step 1 and what it needs (bash, rsync, zip,
+   Node.js, no npm packages). Unpack it somewhere else, build there, and compare the result with the zip of step 1.
+3. Sign in with the account that owns the add-on and open
    <https://addons.mozilla.org/developers/addon/autodom/versions/submit/>. If it asks where the version goes, choose
-   **On this site**, not "On your own".
-3. Upload the zip. For compatibility choose Firefox only, not Firefox for Android.
-4. Wait for the validation. Warnings are fine, errors are not.
-5. When it asks whether you must submit source code, answer **No**: nothing is minified, bundled or generated, apart
-   from the `manifest.json`.
-6. Put the release notes into **Release Notes** and the text of `FIREFOX-REVIEW-NOTES.md` into **Notes to Reviewer**,
+   **On this site**, not "On your own". "Duplicate add-on ID found" means that this is the form for a new add-on.
+4. Upload the zip. For compatibility choose Firefox only, not Firefox for Android.
+5. Wait for the validation. Warnings are fine, errors are not.
+6. When it asks whether you use tools that generate or process code, answer **Yes** and upload the source of step 2.
+   Nothing is minified or bundled, but the build writes `manifest.json`, and the question covers that too.
+7. Put the release notes into **Release Notes** and the text of `FIREFOX-REVIEW-NOTES.md` into **Notes to Reviewer**,
    and submit.
 
 ### With the workflow
@@ -213,6 +220,7 @@ and turn **sign_firefox** on.
 - `firefox-submit` holds the keys, installs nothing and runs `scripts/sign-firefox.mjs` only. When a key or the release
   notes are missing, nothing is sent. Else it uploads the add-on for the listing, waits for the validation, makes the
   version with the release notes and the notes for the reviewers, prints where you follow it, and ends.
+- It sends no source package. Add it on the developer pages afterwards, or submit by hand.
 - If it fails at "Submission" without a clear answer, look at the list of versions on the developer pages before you
   run it again.
 

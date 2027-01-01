@@ -12,7 +12,7 @@ of its own on GitHub Pages. How depends on the browser and on how it was install
 | Chrome / Edge | Managed enterprise policy, when the browser/device accepts externally hosted force-installed extensions | Silent background updates after the policy is confirmed active |
 | Brave | Existing Chromium-style policy templates | Best-effort; verify `ExtensionSettings` on `brave://policy` before relying on it |
 | Any supported browser, npm install | `npm install -g @aswincodes/autodom && autodom setup` (Windows PowerShell 5.1: run `npm install -g @aswincodes/autodom` and `autodom setup` as two commands); the extension is loaded from `~/AutoDOM/extension` | Bridge updater: server and extension update together from `~/AutoDOM`. npm is for the first install; `npm update -g @aswincodes/autodom` is needed only when a release must change the launcher itself. |
-| Firefox | The add-on from [its page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/), version 10.0.1 or newer, see [INSTALL.md](INSTALL.md#firefox) | Firefox updates it by itself, see [Firefox](#firefox). An add-on loaded temporarily is never updated and is gone after a restart. |
+| Firefox | Not available at the moment, see [INSTALL.md](INSTALL.md#install-for-users-the-add-on-from-mozilla) | None while Mozilla has the page turned off, see [Firefox](#firefox). An add-on loaded temporarily is never updated and is gone after a restart. |
 | Arc / Ulaa / other Chromium browsers | Vendor-managed policy support is not established by AutoDOM | Use an unpacked share bundle or manual update path |
 | Any supported unpacked browser | `Load unpacked` from a clone or share bundle | Bridge updater, automatically when *Auto-apply updates* is on. Share bundles are replaced from the verified ZIP; clean clones are moved to the release tag with Git. |
 
@@ -148,6 +148,9 @@ extension as `install.launcherUpdate`.
 
 ## Firefox
 
+> Mozilla turned AutoDOM's page off on 1 January 2027. Until it is back there are no updates from it, and Firefox may
+> stop an AutoDOM that was installed from it. The rest of this section is for when the page is back.
+
 Firefox updates the add-on by itself, from [its page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/).
 Mozilla checks and signs each version, and may review it by hand, also later, so Firefox can stay behind the Chromium version for a while. An update
 that Firefox gets from the page has not been tried yet.
@@ -260,7 +263,7 @@ These addresses stay the same for every release:
 - Chromium update manifest: <https://eziocode.github.io/autodom-extension/updates.xml>
 - What a release consists of, with checksums: <https://eziocode.github.io/autodom-extension/updates.json>
 - The same, signed: <https://eziocode.github.io/autodom-extension/updates-signed.json>
-- The Firefox add-on, at Mozilla: <https://addons.mozilla.org/firefox/addon/autodom/>
+- The Firefox add-on, at Mozilla: <https://addons.mozilla.org/firefox/addon/autodom/> (turned off at the moment, see [Firefox](#firefox))
 
 `updates-signed.json` is what an unpacked install goes by. The maintainer signs it on their own computer
 after comparing the release with the source, and the install checks the signature with the keys in its

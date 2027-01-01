@@ -394,14 +394,17 @@ Firefox gets from Mozilla's page.
 
 ### Install for users: the add-on from Mozilla
 
-The add-on is on its page at Mozilla: <https://addons.mozilla.org/firefox/addon/autodom/>. **It has to be version
-10.0.1 or newer.** Mozilla checks and signs each version, and may review it by hand, also later. While the page still has 2.1.0, AutoDOM cannot
-link: that version is from before the native helper. Until then the
-[temporary install](#install-for-development-the-temporary-add-on) is the only way.
+> **Not available at the moment.** Mozilla turned AutoDOM's page off on 1 January 2027, and when it comes back is not
+> known. Firefox takes only add-ons that Mozilla has signed, so until then the
+> [temporary install](#install-for-development-the-temporary-add-on) is the only way.
+
+The rest of this section is for when the page is back: <https://addons.mozilla.org/firefox/addon/autodom/>. **It has to be version
+10.0.1 or newer.** Mozilla checks and signs each version, and may review it by hand, also later. 2.1.0 cannot link: it is
+from before the native helper.
 
 1. Start Firefox at least once, so that setup finds its folder and can register the native helper there.
 2. Run `autodom setup` and choose Firefox (or `autodom setup --browser firefox`). It asks Mozilla which version is
-   on the page. It prints the link when that version works with this AutoDOM, and says so when it is too old.
+   on the page. It prints the link when that version works with this AutoDOM, and says so when there is none or it is too old.
 3. Open the page in Firefox, press **Add to Firefox** and confirm. Firefox lists what the add-on may do and which data
    it handles; [SECURITY.md](SECURITY.md#browser-extension-permissions) explains both.
 4. The popup should say **Ready** (see [Status words](#status-words)). Firefox needs no restart. If it
@@ -459,6 +462,8 @@ The chat, the settings and the questions that need your answer are in AutoDOM's 
   the icon.
 
 ### Updates in Firefox
+
+There are none while [the page is turned off](#install-for-users-the-add-on-from-mozilla).
 
 **From 2.1.0:** Firefox gets the new version from the same page and asks you to accept its new permissions; until you
 do, it keeps the old one. Then run the steps above, since 2.1.0 had no helper. Your settings stay, but the key of an
