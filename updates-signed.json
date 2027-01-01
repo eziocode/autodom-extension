@@ -1,9 +1,9 @@
 {
-  "payload": "{\"schemaVersion\":1,\"extensionId\":\"kpjdffgogiajnkajnjneiboaincnaokf\",\"version\":\"10.1.0\",\"publishedAt\":\"2027-01-01T13:24:23.335Z\",\"artifacts\":{\"crx\":{\"url\":\"https://github.com/eziocode/autodom-extension/releases/download/v10.1.0/autodom-10.1.0.crx\",\"sha256\":\"023b53650277c2d595b4b176a0c391e2edd1b0f5bdb04c9c8655ed132fd66513\"},\"zip\":{\"url\":\"https://github.com/eziocode/autodom-extension/releases/download/v10.1.0/autodom-chrome-10.1.0.zip\",\"sha256\":\"ffa75bb20a3f28d05d0bdcd0ddf26cc8197046f498f8cb2dcdd4ff413f1c862d\"},\"share\":{\"url\":\"https://github.com/eziocode/autodom-extension/releases/download/v10.1.0/autodom-10.1.0-share.zip\",\"sha256\":\"210981dd0f221ab62b39b59a87df66aa0ac006b00c4f818fc6574b035f4feb3f\"}},\"commit\":\"0e9493da98eea4aa7c42b77bd2f072a8b318315e\"}",
+  "payload": "{\"schemaVersion\":1,\"extensionId\":\"kpjdffgogiajnkajnjneiboaincnaokf\",\"version\":\"10.2.0\",\"publishedAt\":\"2027-01-01T16:04:38.580Z\",\"artifacts\":{\"crx\":{\"url\":\"https://github.com/eziocode/autodom-extension/releases/download/v10.2.0/autodom-10.2.0.crx\",\"sha256\":\"dc4b3e9b0b6c14d665e6bf4dc9db78b3c2758e790e904b2bb2dda93a9e1a7faf\"},\"zip\":{\"url\":\"https://github.com/eziocode/autodom-extension/releases/download/v10.2.0/autodom-chrome-10.2.0.zip\",\"sha256\":\"e76ddbea4713aa1855568ec5aca365c7abcb28aff0f6ee3e4f1bc57ba93e7fd6\"},\"share\":{\"url\":\"https://github.com/eziocode/autodom-extension/releases/download/v10.2.0/autodom-10.2.0-share.zip\",\"sha256\":\"47cf1a8de8fdd7e136f98cdc47525b28bc522aafcebd71c3e7608ef3bb07a717\"}},\"commit\":\"8b9eb21a406158aeaaedbfc6f5d6264a321efc21\"}",
   "signatures": [
     {
       "key": "43b3af75b1837eb9",
-      "sig": "PBHmoy1fle5xHYTVzYXWi0vfkRmvBH7yE8MgxtCOxKNFUD7P0rNQ37tszbsIOxkAvpjAknMdeyIz5HD4e0YBDA=="
+      "sig": "eNEcRVdCqn9c3waPZ9kgD08ACwW9F4+jey/n051S23z8f+VM9+9aodeibcnlGdlCYahZNOka5cjrNMuAFW0XDA=="
     }
   ]
 }
