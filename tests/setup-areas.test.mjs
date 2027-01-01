@@ -284,3 +284,44 @@ test("Cursor reads Claude Code's copy, so it gets none beside it; without one on
   assert.equal(seen.state, "action");
   assert.match(String(seen.fix), /--scope project/);
 });
+
+test("a variable that moves a client's settings is followed, and said", posix, async () => {
+  for (const [variable, kind, id, file] of [
+    ["CODEX_HOME", "client", "codex", "config.toml"],
+    ["CLAUDE_CONFIG_DIR", "client", "claude-code", ".claude.json"],
+    ["GEMINI_CLI_HOME", "client", "gemini", ".gemini/settings.json"],
+    ["CLAUDE_CONFIG_DIR", "skill", "claude-code", "skills/autodom/SKILL.md"],
+    ["COPILOT_HOME", "skill", "copilot", "skills/autodom/SKILL.md"],
+  ]) {
+    const a = area(kind, id);
+    const ctx = context();
+    a.apply(ctx); // the usual place, which the client does not read while the variable is set
+    const moved = { ...ctx, env: { ...ctx.env, [variable]: join(ctx.home, "moved") } };
+    assert.notEqual((await a.verify(moved)).state, "ready", `${id}: no false success`);
+    const target = join(ctx.home, "moved", file);
+    assert.deepEqual(a.apply(moved).changed.map((c) => c.target), [target]);
+    const seen = await a.verify(moved);
+    assert.equal(seen.state, "ready");
+    assert.ok(seen.text.includes(variable) && seen.text.includes(target), seen.text);
+    assert.equal(a.detect({ ...moved, env: { ...moved.env, [variable]: "" } }).state, "current", "empty: as if it were not set");
+  }
+});
+
+test("a variable does not move a project's skill file", posix, () => {
+  const ctx = context({ scope: "project", project: mkdtempSync(join(tmpdir(), "project-")) });
+  ctx.env.CLAUDE_CONFIG_DIR = join(ctx.home, "moved");
+  assert.equal(area("skill", "claude-code").plan(ctx)[0].target, join(ctx.project, ".claude/skills/autodom/SKILL.md"));
+});
+
+test("an uninstall finds what was written while the variable was set", posix, () => {
+  const ctx = context();
+  const codex = area("client", "codex");
+  const moved = { ...ctx, env: { ...ctx.env, CODEX_HOME: join(ctx.home, "moved") } };
+  const [{ target }] = codex.apply(moved).changed;
+  assert.deepEqual(codex.remove(ctx).removed, [target]);
+  assert.equal(existsSync(target), false);
+  const skill = area("skill", "claude-code");
+  const [{ target: file }] = skill.apply({ ...ctx, env: { ...ctx.env, CLAUDE_CONFIG_DIR: join(ctx.home, "moved") } }).changed;
+  assert.deepEqual(skill.remove(ctx).left.map((l) => l.target), [file], "it may be a project's: named, and left");
+  assert.ok(existsSync(file));
+});

@@ -67,7 +67,7 @@ export function parseArgs(argv, areas) {
       Object.assign(out, { port: n, portGiven: true });
     } else if (flag === "--name") {
       out.name = value("a name");
-      if (!/^[A-Za-z0-9_-]{1,64}$/.test(out.name)) throw new Usage("--name has up to 64 letters, digits, - and _");
+      if (!/^[A-Za-z0-9._-]{1,64}$/.test(out.name)) throw new Usage("--name has up to 64 letters, digits, dots, - and _");
     } else if (flag === "--no-wait") out.wait = false;
     else if (SWITCHES[flag]) out[SWITCHES[flag]] = true;
     else throw new Usage(`Unknown option ${flag}. Known for ${out.mode}: ${ALLOWED[out.mode].join(", ")}`);

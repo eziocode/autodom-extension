@@ -42,6 +42,18 @@ function envValue(env, name) {
 const hasMcp = (folder) => Number(/^[A-Za-z]+(\d{4})\.\d/.exec(folder)?.[1]) >= 2025;
 
 /**
+ * The folder that the variable `name` gives a client in place of its usual one, or null. Only variables
+ * that the client's own documentation has: CODEX_HOME (~/.codex), CLAUDE_CONFIG_DIR (~/.claude, and
+ * .claude.json goes along), GEMINI_CLI_HOME (the folder that holds .gemini), COPILOT_HOME (~/.copilot).
+ */
+export function movedTo(env, name, { platform = process.platform, home = homedir() } = {}) {
+  const value = envValue(env, name);
+  if (!value) return null;
+  const p = isWin(platform) ? win32 : posix;
+  return p.resolve(/^~(?=$|[\\/])/.test(value) ? p.join(home, value.slice(1)) : value);
+}
+
+/**
  * Where each tool keeps its MCP config on `platform` ("darwin" | "win32" | "linux"; "mac" and
  * "win" are accepted too), in the popup's tool order. One JetBrains entry per folder under the
  * JetBrains options root (listed with `readdir`; none when it cannot be read). client: the area of
@@ -83,16 +95,21 @@ export function configLocations({ platform = process.platform, home = homedir(),
     }
   }
 
+  // movedBy: the variable that is set, for the user to see why it is this file.
+  const at = (variable, usual, ...rest) => {
+    const dir = movedTo(env, variable, { platform, home });
+    return dir ? { file: p.join(dir, ...rest), movedBy: variable } : { file: p.join(usual, ...rest) };
+  };
   const all = [
-    { client: "claude-code", tool: "Claude Code", file: inHome(".claude.json"), format: "json-claude-code" },
+    { client: "claude-code", tool: "Claude Code", ...at("CLAUDE_CONFIG_DIR", home, ".claude.json"), format: "json-claude-code" },
     { client: "claude-desktop", tool: "Claude Desktop", file: p.join(appData, "Claude", "claude_desktop_config.json"), format: "json-mcpServers" },
-    { client: "codex", tool: "Codex", file: inHome(".codex", "config.toml"), format: "toml-codex" },
+    { client: "codex", tool: "Codex", ...at("CODEX_HOME", inHome(".codex"), "config.toml"), format: "toml-codex" },
     { client: "cursor", tool: "Cursor", file: inHome(".cursor", "mcp.json"), format: "json-mcpServers" },
     { client: "vscode", legacy: true, tool: "VS Code", file: inHome(".vscode", "mcp.json"), format: "json-mcpServers" },
     { client: "vscode", tool: "VS Code (user)", file: p.join(appData, "Code", "User", "mcp.json"), format: "json-servers" },
     ...jetbrains,
     { client: "copilot-jetbrains", tool: "Copilot (JetBrains)", file: inHome(".config", "github-copilot", "intellij", "mcp.json"), format: "json-servers" },
-    { client: "gemini", tool: "Gemini CLI", file: inHome(".gemini", "settings.json"), format: "json-mcpServers" },
+    { client: "gemini", tool: "Gemini CLI", ...at("GEMINI_CLI_HOME", home, ".gemini", "settings.json"), format: "json-mcpServers" },
     { client: "windsurf", tool: "Windsurf", file: inHome(".codeium", "windsurf", "mcp_config.json"), format: "json-mcpServers" },
   ];
   // One location per file (an override naming the default root, or a path given twice).

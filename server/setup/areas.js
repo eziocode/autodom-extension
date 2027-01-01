@@ -26,7 +26,7 @@ import { skillFile } from "../guide.js";
 import { BROWSER_AREAS } from "./browser-areas.js";
 import { changeFiles, readText, removeEmpty } from "./client-files.js";
 import { jetbrains, Unreadable } from "./config-text.js";
-import { aiFile, aiRemoval, canonical, configLocations, entryChange, entryRemoval, launchOn, parsePort, readServers, rewritten, runs } from "./ide-configs.js";
+import { aiFile, aiRemoval, canonical, configLocations, entryChange, entryRemoval, launchOn, movedTo, parsePort, readServers, rewritten, runs } from "./ide-configs.js";
 
 /** An area's name in the record and in ctx.picked. */
 export const keyOf = (area) => `${area.kind}:${area.id}`;
@@ -72,8 +72,8 @@ function clientArea({ id, name, present }) {
   const places = (ctx) => configLocations({ platform: ctx.platform, home: ctx.home, env: ctx.env, readdir: (d) => readdirSync(ctx.local(d)) }).filter((l) => l.client === id).map((l) => ({ ...l, file: ctx.local(l.file) }));
 
   // Every file of the client, read. Throws for one that cannot be read; a legacy one is skipped then.
-  const spots = (ctx) =>
-    places(ctx).flatMap((l) => {
+  const spots = (ctx, list = places(ctx)) =>
+    list.flatMap((l) => {
       try {
         return [look(ctx, l)];
       } catch (err) {
@@ -190,14 +190,20 @@ function clientArea({ id, name, present }) {
       if (!ctx.has(needed)) {
         return { state: "action", text: `is set up, but the command ${needed} is not on PATH`, fix: [ctx.owned ? "npm install -g @aswincodes/autodom" : "Install Node.js, or put it on PATH"] };
       }
-      return { state: "ready", text: "starts AutoDOM" };
+      const moved = list.find((s) => s.movedBy);
+      return { state: "ready", text: `starts AutoDOM${moved ? ` (${moved.movedBy} is set, so its settings are in ${moved.file})` : ""}` };
     },
 
     remove(ctx) {
-      const list = spots(ctx);
+      const notes = ctx.record.of(key);
+      // Also files that setup wrote while a variable moved the settings.
+      const now = places(ctx);
+      const known = new Set(now.flatMap((l) => [l.file, aiFile(l)]));
+      const format = now.find((l) => !l.legacy && l.format !== "jetbrains-store")?.format;
+      const elsewhere = format ? [...new Set(notes.map((n) => n.target))].filter((f) => !known.has(f)).map((file) => ({ file, format })) : [];
+      const list = spots(ctx, [...now, ...elsewhere]);
       const removals = [];
       const left = [];
-      const notes = ctx.record.of(key);
       for (const spot of list) {
         for (const note of notes.filter((n) => n.target === spot.file)) {
           const s = spot.servers.find((x) => x.scope === null && x.name === note.entry);
@@ -236,7 +242,7 @@ const any = (...tests) => (ctx, locations) => tests.some((t) => t(ctx, locations
 const command = (bin) => (ctx) => ctx.has(bin);
 
 const CLIENTS = [
-  { id: "claude-code", name: "Claude Code", present: any(inHome(".claude.json"), inHome(".claude"), command("claude")) },
+  { id: "claude-code", name: "Claude Code", present: any((ctx) => movedTo(ctx.env, "CLAUDE_CONFIG_DIR", ctx) !== null, inHome(".claude.json"), inHome(".claude"), command("claude")) },
   { id: "claude-desktop", name: "Claude Desktop", present: folderOf },
   { id: "codex", name: "Codex", present: any(folderOf, command("codex")) },
   { id: "cursor", name: "Cursor", present: any(folderOf, command("cursor")) },
@@ -254,11 +260,15 @@ const MARK = "Generated from `server/guide.js`";
 // user, projectDir: the folder for skills below the home or the project folder; null when there is none
 // that the client's own documentation confirms. clients: whose presence ticks it. readsCopyOf: that
 // place is read too, so a second copy beside it would only be listed twice.
-function skillArea({ id, name, user, projectDir, clients, aliases = [], readsCopyOf = null }) {
+// moved: [variable, folder below it] when the client has a variable for its folder.
+function skillArea({ id, name, user, moved = null, projectDir, clients, aliases = [], readsCopyOf = null }) {
   const area = { kind: "skill", id, name, aliases };
   const key = keyOf(area);
   const base = (ctx) => (ctx.scope === "project" ? ctx.project : ctx.home);
+  const movedDir = (ctx) => (moved && ctx.scope !== "project" ? movedTo(ctx.env, moved[0], ctx) : null);
   const target = (ctx) => {
+    const other = movedDir(ctx);
+    if (other) return join(other, moved[1], "autodom", "SKILL.md");
     const folder = ctx.scope === "project" ? projectDir : user;
     return folder && base(ctx) ? join(base(ctx), folder, "autodom", "SKILL.md") : null;
   };
@@ -313,33 +323,36 @@ function skillArea({ id, name, user, projectDir, clients, aliases = [], readsCop
       if (state === "foreign") return { state: "action", text: `${file} is not from AutoDOM`, fix: ["Rename its folder, then run setup again"] };
       if (state === "none") return { state: "action", text: "no skill file", fix };
       if (state === "old") return { state: "action", text: "the skill file is of another version", fix };
-      return { state: "ready", text: "has the skill file" };
+      return { state: "ready", text: `has the skill file${movedDir(ctx) ? ` (${moved[0]} is set, so it is ${file})` : ""}` };
     },
 
     remove(ctx) {
       const { file, state, own } = look(ctx);
+      // Those of other projects, or from while a variable was set, are only named.
+      const here = [target({ ...ctx, scope: "user" }), ctx.project && target({ ...ctx, scope: "project" })];
+      const others = ctx.scope === "project" ? [] : ctx.record.of(key).filter((n) => !here.includes(n.target) && existsSync(n.target)).map((n) => ({ target: n.target, why: "it is in another folder. Delete it yourself, or run this there" }));
       if (!file || state === "none") {
         if (file && !ctx.dry) ctx.record.drop(key, file, "SKILL.md");
-        return { removed: [], left: [] };
+        return { removed: [], left: others };
       }
-      if (!own) return { removed: [], left: [{ target: file, why: ctx.record.find(key, file) ? "it was changed after setup wrote it. Delete it yourself if you no longer want it" : "setup did not write it. Delete it yourself if you no longer want it" }] };
+      if (!own) return { removed: [], left: [...others, { target: file, why: ctx.record.find(key, file) ? "it was changed after setup wrote it. Delete it yourself if you no longer want it" : "setup did not write it. Delete it yourself if you no longer want it" }] };
       if (!ctx.dry) {
         changeFiles([{ file, edit: () => null }], { env: ctx.env });
-        removeEmpty(dirname(file), base(ctx));
+        removeEmpty(dirname(file), movedDir(ctx) ?? base(ctx));
         ctx.record.drop(key, file, "SKILL.md");
       }
-      return { removed: [file], left: [] };
+      return { removed: [file], left: others };
     },
   });
 }
 
 const SKILLS = [
-  { id: "claude-code", name: "Claude Code", user: ".claude/skills", projectDir: ".claude/skills", clients: ["claude-code"] },
+  { id: "claude-code", name: "Claude Code", user: ".claude/skills", moved: ["CLAUDE_CONFIG_DIR", "skills"], projectDir: ".claude/skills", clients: ["claude-code"] },
   { id: "agents", name: "Codex, Gemini CLI, Windsurf", user: ".agents/skills", projectDir: ".agents/skills", clients: ["codex", "gemini", "windsurf"], aliases: ["codex", "gemini", "windsurf"] },
   // cursor.com's page on skills now leads to another product's documentation (1 January 2027), so a
   // folder of Cursor's for all projects is not confirmed.
   { id: "cursor", name: "Cursor", user: null, projectDir: ".cursor/skills", clients: ["cursor"], readsCopyOf: "claude-code" },
-  { id: "copilot", name: "Copilot in VS Code", user: ".copilot/skills", projectDir: ".github/skills", clients: ["vscode"] },
+  { id: "copilot", name: "Copilot in VS Code", user: ".copilot/skills", moved: ["COPILOT_HOME", "skills"], projectDir: ".github/skills", clients: ["vscode"] },
 ].map(skillArea);
 
 export const AREAS = [...BROWSER_AREAS, ...CLIENTS, ...SKILLS];
