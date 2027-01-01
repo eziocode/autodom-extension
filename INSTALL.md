@@ -389,22 +389,20 @@ Firefox does not let an add-on do is listed under [Limits in Firefox](#limits-in
 page, so a click cannot land on a page that the tab went to in the meantime. It is also the current
 long-term version (ESR). Firefox refuses to install AutoDOM in an older one.
 
-**Tested with** Firefox 153 ESR (153.9) and 162 on macOS. **Not tested:** Firefox on Windows and Linux, and an update from
-one signed version to the next.
+**Tested with** Firefox 153 ESR (153.9) and 162 on macOS. **Not tested:** Firefox on Windows and Linux, and an update that
+Firefox gets from Mozilla's page.
 
-### Install for users: the signed add-on
+### Install for users: the add-on from Mozilla
 
-> **No signed add-on is published yet.** Release versions of Firefox install only add-ons that Mozilla
-> has signed, and none has been sent to Mozilla so far. The link below answers "page not found" until
-> then, and `autodom setup` says so. The [temporary install](#install-for-development-the-temporary-add-on)
-> is the only way today.
-
-Once there is one:
+The add-on is on its page at Mozilla: <https://addons.mozilla.org/firefox/addon/autodom/>. **It has to be version
+10.0.1 or newer.** Mozilla reviews each version before it shows it. While the page still has 2.1.0, AutoDOM cannot
+link: that version is from before the native helper. Until then the
+[temporary install](#install-for-development-the-temporary-add-on) is the only way.
 
 1. Start Firefox at least once, so that setup finds its folder and can register the native helper there.
-2. Run `autodom setup` and choose Firefox (or `autodom setup --browser firefox`). It prints the link of
-   the add-on: <https://eziocode.github.io/autodom-extension/autodom-firefox.xpi>
-3. Open the link in Firefox and confirm the install. Firefox lists what the add-on may do and which data
+2. Run `autodom setup` and choose Firefox (or `autodom setup --browser firefox`). It asks Mozilla which version is
+   on the page. It prints the link when that version works with this AutoDOM, and says so when it is too old.
+3. Open the page in Firefox, press **Add to Firefox** and confirm. Firefox lists what the add-on may do and which data
    it handles; [SECURITY.md](SECURITY.md#browser-extension-permissions) explains both.
 4. The popup should say **Ready** (see [Status words](#status-words)). Firefox needs no restart. If it
    says **Set up AutoDOM**, run `autodom setup` once more.
@@ -462,7 +460,11 @@ The chat, the settings and the questions that need your answer are in AutoDOM's 
 
 ### Updates in Firefox
 
-Firefox updates a signed add-on by itself. An add-on cannot ask it to look for an update, so the ↻
+**From 2.1.0:** Firefox gets the new version from the same page and asks you to accept its new permissions; until you
+do, it keeps the old one. Then run the steps above, since 2.1.0 had no helper. Your settings stay, but the key of an
+AI provider has to be entered again.
+
+Firefox updates the add-on from Mozilla's page by itself. An add-on cannot ask it to look for an update, so the ↻
 button in the popup says how to do that in `about:addons`. See [UPDATES.md](UPDATES.md#firefox).
 
 ### Limits in Firefox

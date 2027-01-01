@@ -49,17 +49,17 @@ and can only read, `sign` holds the CRX key and installs nothing, `release` may 
    before users are told to `npm update -g @aswincodes/autodom`.
 
 6. Firefox (optional, a run of its own): when a person starts the workflow with `sign_firefox` on, `build`
-   is skipped by its condition and `sign`, `release` and `npm` with it. Three jobs run instead, divided as
-   the others: `firefox-build` (reads only) needs an existing GitHub Release, builds the add-on from its tag
-   and refuses a version older than the live Firefox one (`scripts/firefox-channel-guard.mjs`, asked again
-   before publishing); `firefox-sign` holds the `AMO_JWT_*` secrets, installs nothing and is the only one
-   that contacts Mozilla (`scripts/sign-firefox.mjs`, unlisted), skipped when the GitHub Release already has
-   `autodom-firefox-<v>.xpi`; `firefox` builds the tag again and compares it with the signed add-on file by
-   file (`scripts/check-signed-firefox.mjs`), publishes `firefox-updates.json` and `autodom-firefox.xpi` to
-   gh-pages and checks them live with `verify-update-channel.mjs --firefox`. No Chromium file changes. The
-   add-on is built by `scripts/build-extensions.mjs`, which makes both packages: `dist/chrome` with
-   `build-chrome.sh`, then `dist/firefox` with the manifest from `scripts/firefox-manifest.mjs`. CI runs it
-   for pull requests and on `main` (`.github/workflows/build.yml`). None of this has signed anything yet.
+   is skipped by its condition and `sign`, `release` and `npm` with it. Two jobs run instead, divided as
+   the others: `firefox-build` (reads only) needs an existing GitHub Release and builds the add-on from its
+   tag; `firefox-submit` holds the `AMO_JWT_*` secrets, installs nothing and is the only one that contacts
+   Mozilla: `scripts/sign-firefox.mjs` uploads for the channel `listed`, waits for the validation, makes a
+   version of the add-on that is there (never another add-on) with the release notes from
+   `docs/FIREFOX-LISTING.md` and `docs/FIREFOX-REVIEW-NOTES.md` for the reviewers, prints where the review
+   is, and ends. Mozilla publishes it. Nothing goes to the GitHub Release or gh-pages. The maintainer can
+   also submit by hand (`docs/RELEASE-SIGNING.md`). The add-on is built by `scripts/build-extensions.mjs`,
+   which makes both packages: `dist/chrome` with `build-chrome.sh`, then `dist/firefox` with the manifest
+   from `scripts/firefox-manifest.mjs`. CI runs it for pull requests and on `main`
+   (`.github/workflows/build.yml`). None of this has been run against Mozilla yet.
 
 ## If you change this
 
@@ -80,4 +80,4 @@ and can only read, `sign` holds the CRX key and installs nothing, `release` may 
 - Objects: [version](../objects/bridge/version.md), [update-manifest](../objects/bridge/update-manifest.md)
 - Source: `.github/workflows/release.yml`, `scripts/build-npm-package.mjs`, `docs/NPM-PUBLISH.md`,
   `scripts/build-extensions.mjs`, `scripts/firefox-manifest.mjs`, `scripts/sign-firefox.mjs`,
-  `scripts/check-signed-firefox.mjs`, `docs/FIREFOX-REVIEW-NOTES.md`
+  `docs/FIREFOX-REVIEW-NOTES.md`, `docs/FIREFOX-LISTING.md`

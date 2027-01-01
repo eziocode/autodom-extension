@@ -134,5 +134,6 @@ the CRX, the Chrome zip and the share bundle, attaches them to a GitHub release,
 and publishes the npm package. Unpacked installs take the release only after the maintainer has signed it:
 [RELEASE-SIGNING.md](RELEASE-SIGNING.md).
 
-The Firefox add-on is signed by Mozilla only when the workflow is started by hand with `sign_firefox` turned
-on.
+The Firefox add-on is not part of that. The maintainer submits a released version to
+[its page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/), by hand or by starting the workflow with
+`sign_firefox` turned on: [RELEASE-SIGNING.md](RELEASE-SIGNING.md#5-the-firefox-add-on).

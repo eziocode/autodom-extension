@@ -83,8 +83,8 @@ The Firefox add-on links with the same challenge and proof. Three things differ:
    does not say which add-on it is. So the server sends a challenge to any origin of
    that form, and links none without the proof. The optional HTTP ports refuse such an
    origin, unless you allowed it yourself.
-2. Firefox starts the helper only for the add-on ID in its host manifest,
-   `autodom@eziocode.github.io`, and tells it which add-on calls, but not the origin.
+2. Firefox starts the helper only for the add-on ID in its host manifest, the one of
+   [AutoDOM's page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/), and tells it which add-on calls, but not the origin.
    The add-on names its own, and the helper signs for a `moz-extension://` origin only.
    For a Chromium browser the helper never reads an origin from the request.
 3. A server from before Firefox support refuses the add-on with HTTP 401. The side panel
@@ -491,10 +491,11 @@ The folder is in your home directory, and the postinstall step never creates it 
   `AUTODOM_SKIP_POSTINSTALL` is set. `autodom setup` does the same work on request and reports
   problems.
 - **Who owns the native helper.** The helper is registered per user (no admin) and its manifest
-  allows only AutoDOM's extension ID, in Firefox `autodom@eziocode.github.io`. Installing claims it: `npm install`, `autodom setup` and
+  allows only AutoDOM's extension ID, in Firefox the ID of its page at Mozilla. Installing claims it: `npm install`, `autodom setup` and
   `setup.sh` register it for the server folder they run from, even if another checkout had it.
   An ordinary start (`autodom` run by your IDE) never takes it from a checkout that still
-  exists; it repairs the registration only when the registered `native-host.js` is gone.
+  exists; it repairs the registration only when the registered `native-host.js` is gone. In a
+  helper's manifest for Firefox that names an earlier add-on ID, the server of the same folder puts the current one.
 - **What the updater touches.** It keeps `~/AutoDOM` current from the share bundle described in
   [UPDATES.md](UPDATES.md). An extension loaded from any other folder is never replaced by it.
 
@@ -514,9 +515,9 @@ this updater. Three other ways do not use this key:
   npm's trusted publishing instead of a stored token.
 - **A managed Chrome install** is updated by Chrome, which checks the CRX signature. That key is in GitHub's
   secrets, in a job that installs nothing and runs only the repository's own packer.
-- **The Firefox add-on** is updated by Firefox, which takes only what Mozilla signed. Whoever holds the keys
-  of the Mozilla account can have a version signed. They are for GitHub's secrets, in a job that installs
-  nothing, runs only the repository's own script and starts only by hand. No version has been signed yet.
+- **The Firefox add-on** is updated by Firefox from its page at Mozilla, which reviews and signs each version.
+  Whoever holds the Mozilla account or its keys can submit one. If the keys are in GitHub's secrets, they are in a job
+  that installs nothing, runs only the repository's own script and starts only by hand.
 
 ## Reporting a vulnerability
 

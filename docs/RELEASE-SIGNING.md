@@ -153,61 +153,79 @@ The first tagged release will overwrite the file with the real entry.
 
 ---
 
-## 5. Firefox add-on signing (optional, off by default)
+## 5. The Firefox add-on
 
-Release versions of Firefox install only add-ons signed by Mozilla. A normal release does not sign
-and sends nothing to Mozilla: the `firefox-*` jobs of `release.yml` run only when a person starts the
-workflow with **sign_firefox** turned on, and stop before anything is sent when a secret is
-missing. Mozilla's keys are in `firefox-sign` only, which installs nothing and runs our own
-`scripts/sign-firefox.mjs`.
+Firefox users get AutoDOM from [its page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/). A release of
+AutoDOM sends nothing there: you submit the add-on of a released version yourself, when you want. Mozilla validates
+it, reviews it and then publishes and signs it. The review can take days.
 
-**This has never been run**, neither on GitHub nor against Mozilla: the first signing is its test. It can sign
-only a version whose tag contains `scripts/sign-firefox.mjs`, so none up to 9.0.1.
+The ID in `scripts/firefox-manifest.mjs` and `server/native-host-install.js` is the one of that page. Never change it:
+with another ID it would be another add-on. Mozilla takes each version number once, and it has to be higher than the
+last one.
 
-### Once
+### Before each submission
 
-1. Sign in at <https://addons.mozilla.org/developers/> with the Mozilla account that will own the
-   add-on, with two-step authentication on. Accept the Firefox Add-on Distribution Agreement and the
-   policies. The add-on belongs to this account for good.
-2. On <https://addons.mozilla.org/developers/addon/api/key/> generate API credentials.
-3. Store them as repository secrets (each command asks for the value):
+1. Release the version as usual (Prepare Release), and let that finish.
+2. Read [`FIREFOX-REVIEW-NOTES.md`](FIREFOX-REVIEW-NOTES.md), the notes for the reviewers. Keep it true and under
+   3000 characters.
+3. [`FIREFOX-LISTING.md`](FIREFOX-LISTING.md) needs a section `## Release notes X.Y.Z` in the released tag.
+4. For 10.0.1 only: enter the summary, the description and the privacy policy of that file on the developer pages.
+   They are not part of a version, and the page says something else so far.
+
+### By hand (no keys needed)
+
+1. Build the add-on from the tag, in a folder of its own:
 
    ```bash
-   gh secret set AMO_JWT_ISSUER    # "JWT issuer"
-   gh secret set AMO_JWT_SECRET    # "JWT secret"
+   git worktree add ../autodom-release vX.Y.Z && cd ../autodom-release
+   node scripts/build-extensions.mjs      # makes dist/autodom-firefox-X.Y.Z.zip
    ```
 
-The add-on ID `autodom@eziocode.github.io` is fixed with the first signed version. The first run
-creates the add-on under your account as **unlisted**: signed for our own distribution, not shown
-in Mozilla's catalogue.
+2. Sign in with the account that owns the add-on and open
+   <https://addons.mozilla.org/developers/addon/autodom/versions/submit/>. If it asks where the version goes, choose
+   **On this site**, not "On your own".
+3. Upload the zip. For compatibility choose Firefox only, not Firefox for Android.
+4. Wait for the validation. Warnings are fine, errors are not.
+5. When it asks whether you must submit source code, answer **No**: nothing is minified, bundled or generated, apart
+   from the `manifest.json`.
+6. Put the release notes into **Release Notes** and the text of `FIREFOX-REVIEW-NOTES.md` into **Notes to Reviewer**,
+   and submit.
 
-### Each time you want a signed Firefox version
+### With the workflow
 
-1. Read [`FIREFOX-REVIEW-NOTES.md`](FIREFOX-REVIEW-NOTES.md): it is sent along for the reviewers.
-   Keep it true and under 3000 characters.
-2. Release as usual (Prepare Release) and let that finish.
-3. **Actions → Release → Run workflow**, choose the tag `vX.Y.Z` under *Use workflow from*, and turn
-   **sign_firefox** on.
+The `firefox-*` jobs of `release.yml` do the same. They run only when a person starts the workflow with
+**sign_firefox** turned on. **They have never been run,** neither on GitHub nor against Mozilla.
 
-   This run only signs. The jobs that release the Chromium files and the npm package are skipped, so
-   nothing that Chromium browsers read changes. It builds the add-on from the tag, and stops before
-   signing when `vX.Y.Z` is not released or is older than the live Firefox version.
-4. The last job builds the tag once more and checks that the signed add-on has the same files with the
-   same content, `META-INF/` aside. Then it attaches `autodom-firefox-X.Y.Z.xpi` to the GitHub Release and publishes
-   `firefox-updates.json` and `autodom-firefox.xpi` (the link `autodom setup` prints) to `gh-pages`.
+Once: generate API credentials on <https://addons.mozilla.org/developers/addon/api/key/> with the account that owns the
+add-on, and store them as repository secrets (each command asks for the value). Whoever has them can submit versions in
+your name.
 
-Mozilla signs a version number once. A second run finds the add-on on the GitHub Release and uses
-it. If Mozilla holds a version for a manual review, the signing step runs into its time limit and
-fails. When it is approved, download the .xpi from the developer pages, attach it to the GitHub
-Release as `autodom-firefox-X.Y.Z.xpi` and start the workflow the same way again.
+```bash
+gh secret set AMO_JWT_ISSUER    # "JWT issuer"
+gh secret set AMO_JWT_SECRET    # "JWT secret"
+```
+
+Each time: **Actions → Release → Run workflow**, choose the tag `vX.Y.Z` under *Use workflow from* (10.0.1 or later),
+and turn **sign_firefox** on.
+
+- The jobs of a normal release are skipped. Nothing goes to the GitHub Release, to `gh-pages` or to npm.
+- `firefox-build` can only read. It stops when `vX.Y.Z` is not released, and builds the add-on from the tag.
+- `firefox-submit` holds the keys, installs nothing and runs `scripts/sign-firefox.mjs` only. When a key or the release
+  notes are missing, nothing is sent. Else it uploads the add-on for the listing, waits for the validation, makes the
+  version with the release notes and the notes for the reviewers, prints where you follow the review, and ends.
+- If it fails at "Submission" without a clear answer, look at the list of versions on the developer pages before you
+  run it again.
+
+### After that
+
+Mozilla writes to you when the review is done or has questions. Once the version is on the page:
+
+- `autodom setup --browser firefox` prints the link by itself; it asks Mozilla for the version.
+- Install it in a normal Firefox, and check that a Firefox with the version before gets the update.
+- After 10.0.1: take out the sentences about 2.1.0 in `README.md`, `INSTALL.md`, `UPDATES.md`, `enterprise/README.md` and
+  `launcher/README.md`, and the sentence "They have never been run" above, if they have.
 
 Mozilla may refuse the tools that run code in a page, see the audit in `docs/superpowers/specs/`.
-
-### After the first signed version
-
-- Take out the sentences that no signed add-on is published yet: `README.md`, `INSTALL.md`, `UPDATES.md`,
-  `SECURITY.md`, `enterprise/README.md`, `launcher/README.md`, and the paragraph "This has never been run" above.
-- Install it from the link in a normal Firefox. After the next signed version, check that Firefox updates it.
 
 ---
 
@@ -221,7 +239,7 @@ Mozilla may refuse the tools that run code in a page, see the audit in `docs/sup
       serving it.
 - [ ] `extension/manifest.json` `update_url` resolves to the Pages URL.
 - [ ] `extension/manifest.json` `key` field matches `CHROME_EXTENSION_KEY`.
-- [ ] In the release workflow only the `release` job has `contents: write`, and `firefox` in a signing run.
+- [ ] In the release workflow only the `release` job has `contents: write`.
 - [ ] The update key exists, and its public half is in `server/update-keys.json` (section 2).
 
 Once all are checked, tag `vX.Y.Z` and push — the workflow will produce the
