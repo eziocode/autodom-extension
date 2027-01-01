@@ -70,7 +70,7 @@ class Pipe {
 }
 
 // helper: { serverDir, home, tmp } registers the native helper in the throwaway profile and nowhere
-// else. home and tmp are the test server's, where the helper finds that server's token; without a helper
+// else; { register(profile), home, tmp } leaves it to the caller. home and tmp are the test server's, where the helper finds that server's token; without a helper
 // the extension links to nothing. incognito: the user has allowed the extension in incognito.
 export async function launch({ extensionDir, helper, incognito = false, headed = false, binary = process.env.CHROME_BIN || DEFAULT_BINARY, args = [] }) {
   assertTestCopy(extensionDir);
@@ -96,7 +96,8 @@ export async function launch({ extensionDir, helper, incognito = false, headed =
     }),
   );
 
-  if (helper) {
+  if (helper?.register) helper.register(profile);
+  else if (helper) {
     const host = join(profile, "native-host");
     mkdirSync(host);
     installNativeHost({

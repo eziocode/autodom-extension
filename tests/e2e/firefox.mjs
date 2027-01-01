@@ -145,14 +145,15 @@ class Marionette {
 }
 
 // `home` is shared with the AutoDOM server: the helper finds the bridge through
-// the lock file in its tmp folder. helper: false leaves the helper unregistered.
+// the lock file in its tmp folder. helper: false leaves the helper unregistered; "there": the caller
+// has registered it.
 // incognito: the user has allowed the add-on in private windows.
 export async function launch({ extensionDir, addonId, home, helper = true, incognito = false, prefs = {}, headed = false, binary = process.env.FIREFOX_BIN || DEFAULT_BINARY }) {
   assertTestCopy(extensionDir);
   const profile = tempDir("autodom-e2e-firefox-");
   const downloads = join(profile, "downloads");
   mkdirSync(downloads);
-  let registered = false;
+  let registered = helper === "there";
 
   let child;
   let marionette;
@@ -569,7 +570,7 @@ export async function launch({ extensionDir, addonId, home, helper = true, incog
   };
 
   try {
-    if (helper) registerHelper();
+    if (helper === true) registerHelper();
     await start();
   } catch (error) {
     marionette?.socket.destroy();

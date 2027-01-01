@@ -11,7 +11,7 @@
 //   askHelper(wrapper) -> the helper's answer to "version", or null
 //   isPublished(url)   what Mozilla's page has (mozilla.js)
 import { existsSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { installNativeHost, NAMED_FOLDERS, nativeHostState, nativeHostTargets, uninstallNativeHost } from "../native-host-install.js";
 import {
   BROWSERS, clipboardCommand, clipboardInput, detectBrowsers, EXTENSIONS_PAGE, extensionsPageCommand, FIREFOX_ADDON_MIN, revealCommand,
@@ -43,7 +43,8 @@ function browserArea(browser) {
   const { id, name } = browser;
   const area = { kind: "browser", id, name };
   const firefox = Boolean(browser.addonUrl);
-  const setup = `autodom setup --browsers ${id}`;
+  const named = id === NAMED_FOLDERS;
+  const setup = named ? "autodom setup --browser-dir <its folder>" : `autodom setup --browsers ${id}`;
   const serverDir = (ctx) => join(ctx.root, "server");
   const where = (ctx) => ({ env: ctx.env, platform: ctx.platform, home: ctx.home, ...(ctx.reg && { reg: ctx.reg }) });
   const registration = (ctx) => nativeHostState({ serverDir: serverDir(ctx), browser: id, ...where(ctx) });
@@ -51,7 +52,7 @@ function browserArea(browser) {
   const link = (ctx) =>
     linkedIn(ctx.bridge).find((b) => b.instanceId === ctx.links?.get(id)) ??
     linkedIn(ctx.bridge).find((b) => browserOf(b.label) === id) ??
-    (browser.noBrand ? linkedIn(ctx.bridge).find((b) => isNameless(b.label)) : undefined);
+    (browser.noBrand ? linkedIn(ctx.bridge).find((b) => isNameless(b.label) || (named && browserOf(b.label) === null)) : undefined);
 
   const portStep = (ctx) => (ctx.port === 9876 ? [] : [`Open AutoDOM's popup and set the port to ${ctx.port}`]);
   const numbered = (steps) => steps.flatMap((s, i) => [].concat(s).map((line, j) => (j ? `   ${line}` : `${i + 1}. ${line}`)));
@@ -119,7 +120,7 @@ function browserArea(browser) {
         page && { ...page, options: page.cmd === "open" ? {} : { detached: true }, ok: `${name} extensions page opened` },
       ].filter(Boolean),
       lines: numbered([
-        `Open this page in ${id === NAMED_FOLDERS ? "that browser" : name}, if it is not open yet: ${EXTENSIONS_PAGE}`,
+        `Open this page in ${named ? "that browser" : name}, if it is not open yet: ${EXTENSIONS_PAGE}`,
         "Turn on Developer mode (top right)",
         ...(ctx.moved ? [["Remove the AutoDOM you loaded from the old folder", "(An AutoDOM installed by your company stays as it is.)"]] : []),
         ['Drag the "extension" folder onto the page', `(or press Load unpacked and choose: ${extensionDir})`],
@@ -131,14 +132,14 @@ function browserArea(browser) {
   return Object.assign(area, {
     detect(ctx) {
       const { state } = registration(ctx);
-      if (id === NAMED_FOLDERS) return { present: ctx.browserDirs.length > 0 || state !== "none", state };
+      if (named) return { present: ctx.browserDirs.length > 0 || state !== "none", state };
       return { present: detectBrowsers({ platform: ctx.platform, exists: ctx.exists, has: ctx.has, env: ctx.env }).some((b) => b.id === id), state };
     },
 
     plan(ctx) {
       const { state, targets, wrapper } = registration(ctx);
       const what = state === "old" ? "point the helper to this AutoDOM" : "let the browser start the helper";
-      const own = id === NAMED_FOLDERS ? ctx.browserDirs.map((d) => ({ target: join(d, "NativeMessagingHosts"), registered: false })) : [];
+      const own = named ? ctx.browserDirs.map((d) => ({ target: join(d, "NativeMessagingHosts"), registered: false })) : [];
       if (state === "current" && !given(ctx)) return targets.map((t) => ({ do: "none", target: t.target, what }));
       return [...[...targets, ...own].map((t) => ({ do: "register", target: t.target, what })), { do: "register", target: wrapper, what: "the file that starts the helper" }];
     },
@@ -174,6 +175,8 @@ function browserArea(browser) {
       if (real(answer.serverDir) !== real(serverDir(ctx))) return { state: "action", text: `its helper belongs to the AutoDOM in ${answer.serverDir}`, fix: [`To use this one: ${setup}`] };
       if (!ctx.bridge) return { state: "ready", text: "the helper works. The extension was not checked, because no AutoDOM server is running: start an AI tool that uses it, or run autodom setup" };
       const b = link(ctx);
+      // A browser does not tell its folder, so one that says it is Chrome may well be this one.
+      if (!b && named) return { state: "ready", text: "the helper works. Which linked browser is in such a folder cannot be told" };
       if (!b) {
         return {
           state: "action",
@@ -203,7 +206,7 @@ export const ANY_BROWSER = {
   ...browserArea({ id: NAMED_FOLDERS, name: "Your browser", label: /(?!)/, noBrand: true }),
   id: "none",
   detect: () => ({ present: true, state: "none" }),
-  plan: (ctx) => nativeHostTargets({ env: ctx.env, platform: ctx.platform, home: ctx.home }).manifests.map((target) => ({ do: "register", target, what: "let the browser start the helper" })),
+  plan: (ctx) => nativeHostTargets({ env: ctx.env, platform: ctx.platform, home: ctx.home }).manifests.filter((m) => existsSync(dirname(dirname(m))) || /mozilla/i.test(m)).map((target) => ({ do: "register", target, what: "let the browser start the helper" })),
   apply(ctx) {
     const { registered } = installNativeHost({ serverDir: join(ctx.root, "server"), browserDirs: ctx.browserDirs, extensionIds: ctx.extensionIds, env: ctx.env, platform: ctx.platform, home: ctx.home, ...(ctx.reg && { reg: ctx.reg }) });
     return { changed: registered.map((target) => ({ target, created: true })) };

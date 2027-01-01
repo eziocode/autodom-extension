@@ -535,7 +535,7 @@ test("status shows what is set up and what is broken, changes nothing and starts
   const before = all(m.home);
   const idle = await run(m, ["--status"], { isTTY: false });
   assert.equal(idle.code, 0, idle.text);
-  has(idle, "No server runs on port 9876", "✓ Google Chrome: the helper works. The extension was not checked", "✓ Cursor", "- Gemini CLI: not set up (autodom setup --clients gemini)", "- Windsurf: cannot be told.");
+  has(idle, "No server runs on port 9876", "✓ Google Chrome: the helper works. The extension was not checked", "✓ Cursor", "- Gemini CLI: not set up (autodom setup --clients gemini)", "- Windsurf: not set up. ~/.codeium/windsurf/mcp_config.json: line 1 cannot be read");
   hasNot(idle, "Claude Desktop", "Vivaldi");
   put(join(m.home, ".cursor/mcp.json"), { mcpServers: {} });
   const r = await run(m, ["--status"], { bridge: () => ({ browsers: [link("chrome"), link("firefox", { install: "temporary", siteAccess: false })] }) });

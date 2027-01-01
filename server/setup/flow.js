@@ -9,7 +9,7 @@ import { join, resolve, sep } from "node:path";
 import { ensureInstallMarker, ownedInstall } from "../app-home.js";
 import { autodomHome } from "../automation-store.js";
 import { loadState } from "../browser-registry.js";
-import { readNativeHostRegistration } from "../native-host-install.js";
+import { guardTest, readNativeHostRegistration } from "../native-host-install.js";
 import { AREAS, keyOf } from "./areas.js";
 import { EXAMPLE, helpText, parseArgs, Usage } from "./args.js";
 import { ANY_BROWSER, linkedIn } from "./browser-areas.js";
@@ -132,6 +132,7 @@ async function setup(o, opts, ctx) {
     throw new Usage(`there is no terminal to ask in. Say what to set up, and --yes. For example:\n  ${EXAMPLE}`);
   }
   log("AutoDOM setup");
+  log(`  ${{ darwin: "macOS", win32: "Windows", linux: "Linux" }[ctx.platform] ?? ctx.platform}, Node.js ${process.version.slice(1)}, AutoDOM ${ctx.owned ? "from npm" : "from a clone"} in ${ctx.show(ctx.root)}`);
   if (!existsSync(join(ctx.extensionDir, "manifest.json"))) {
     if (!opts.dryRun) {
       say(`  ✗ AutoDOM is not installed in ${ctx.root}. Run: npm install -g @aswincodes/autodom`);
@@ -208,7 +209,10 @@ async function setup(o, opts, ctx) {
   }
 
   log();
-  if (ctx.owned) ensureInstallMarker(ctx.root);
+  if (ctx.owned) {
+    guardTest([join(ctx.root, "install.json"), join(ctx.extensionDir, "install-marker.json")], ctx.env, false, "write into the AutoDOM folder of this machine");
+    ensureInstallMarker(ctx.root);
+  }
   const changed = [];
   for (const a of picked.filter((x) => !results.has(x))) {
     try {
@@ -409,10 +413,11 @@ async function status(o, opts, ctx) {
     for (const [a, c] of scopes(ctx, areas.filter((x) => x.kind === kind))) {
       const { present, state, detail } = a.detect(c);
       const noted = ctx.record.of(keyOf(a)).length > 0;
-      if (state === "none" && !present && !noted) continue;
-      // Not set up is no fault, and a file that cannot be read is none when AutoDOM was never in it.
-      if (state === "none" && !noted) lines.push(() => log(`  - ${a.name}: not set up (autodom setup --${kind}s ${a.id}${c.scope === "project" && kind === "skill" ? " --scope project" : ""})`));
-      else if (state === "unreadable" && !noted) lines.push(() => say(`  - ${a.name}: cannot be told. ${detail}`));
+      if (state === "none" && !noted && (!present || c.scope === "project")) continue;
+      // Not set up is no fault. Neither is a file that cannot be read, or an entry of somebody else's,
+      // where setup never added anything.
+      if (state === "none" && !noted) lines.push(() => log(`  - ${a.name}: not set up (autodom setup --${kind}s ${a.id})`));
+      else if (["unreadable", "foreign"].includes(state) && !noted) lines.push(() => say(`  - ${a.name}: not set up. ${detail}`));
       else {
         const r = await verify(a, c);
         results.push(r);
