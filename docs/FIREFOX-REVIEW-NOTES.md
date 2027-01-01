@@ -1,6 +1,6 @@
 AutoDOM lets the user's own AI tool work in the user's browser. Its authors run no server.
 
-Update of the listed 2.1.0. New: `nativeMessaging` (proof of who links), `webRequest*`, `notifications`, `downloads`, `alarms`, `tabGroups`, `webNavigation`. 2.1.0 declared no data; now all that tools hand on is declared.
+For our own distribution (unlisted). New since 2.1.0: `nativeMessaging` (proof of who links), `webRequest*`, `notifications`, `downloads`, `alarms`, `tabGroups`, `webNavigation`. 2.1.0 declared no data; now all that tools hand on is declared.
 
 ## Local bridge
 - One WebSocket to `ws://127.0.0.1:9876` (or another port): the AutoDOM bridge on the same computer, installed with `npm install -g @aswincodes/autodom && autodom setup`.

@@ -79,6 +79,7 @@ Run it again at any time, for example for a second browser. What is set up alrea
 | `autodom setup --dry-run` | Shows what would change, and changes nothing |
 | `autodom setup --browsers chrome,firefox --clients claude-code,cursor --yes` | Without questions, for scripts |
 | `autodom status` | What is set up, what is broken, and how to mend it |
+| `autodom firefox` | Opens the Firefox with the unsigned add-on, if setup made one ([Firefox](#firefox)) |
 | `autodom uninstall` | Takes out what setup added, and only that. To remove AutoDOM itself, run `autodom --stop` after it, then `npm uninstall -g @aswincodes/autodom`, see [INSTALL.md](INSTALL.md#uninstalling) |
 
 **Not tested:** setup on Windows and Linux, and with browsers other than Chrome and Firefox. The settings files of the
@@ -205,11 +206,18 @@ emulation, PDF, video, and more. [docs/TOOLS.md](docs/TOOLS.md) lists them all.
 
 ## Firefox
 
-> **At the moment there is no add-on to install for good.** Mozilla turned AutoDOM's page off on 1 January 2027, and
-> when it comes back is not known. Until then you can
-> [load the add-on for one session](INSTALL.md#install-for-development-the-temporary-add-on) from a clone. Testers can
-> [install it for good in Firefox ESR](INSTALL.md#install-for-testers-for-good-in-firefox-esr).
-> `autodom setup --browsers firefox` looks at the page each time and names it once it works again.
+> **At the moment there is no signed add-on,** and a normal Firefox keeps no other. Until there is one you can load the
+> add-on for one session from a clone, or keep it in Firefox ESR, Developer Edition or Nightly.
+
+Run `autodom setup` and tick Firefox. Setup finds out which Firefox you have and offers what works there:
+
+| Way | Firefox | Stays after a restart | Needs |
+|---|---|---|---|
+| `signed` | every edition | yes | a file signed by Mozilla; setup downloads it |
+| `dev-persistent` | ESR, Developer Edition, Nightly | yes, in a profile of its own | a clone |
+| `dev` | every edition | no | a clone |
+
+[INSTALL.md](INSTALL.md#firefox) explains each.
 
 The add-on has the same tools, with the same names and answers. A tool or option that Firefox does not allow
 says so: `<tool or option> is not possible in Firefox: <reason>`.
@@ -217,7 +225,7 @@ says so: `<tool or option> is not possible in Firefox: <reason>`.
 - **Version:** Firefox 153 or newer. It is the first version in which an add-on can aim an action at one exact
   page, and the current long-term version (ESR).
 - **Tested with** Firefox 153 ESR (153.9) and 162 on macOS. Not tested: Windows, Linux, and an update that
-  Firefox gets from Mozilla's page.
+  Firefox makes by itself.
 
 The main limits:
 

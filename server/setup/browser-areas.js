@@ -85,7 +85,7 @@ function browserArea(browser) {
     const wanted = ctx.firefoxMode;
     const found = findFirefoxes(ctx);
     const programs = found.length ? found : [{ path: null, edition: "unknown", version: null, old: false }];
-    // A dry run asks nobody, so it takes a signed add-on that was asked for as there.
+    // A dry run makes no request, so it takes a signed add-on that was asked for as there.
     const signed = ctx.dryRun ? { state: wanted === "signed" ? "there" : "unknown" } : await ctx.findSigned();
     const facts = (p) => ({ ...p, signed: signed.state === "there", clone: isClone(ctx) });
     const modes = (p) => modesFor(facts(p)).filter((m) => (!wanted || m === wanted) && !(old && m === "dev-persistent"));

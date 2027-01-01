@@ -12,8 +12,8 @@ entity: ../../../scripts/build-update-manifests.mjs
 # Update manifest
 
 The auto-update channel on gh-pages: `updates.xml` (Chromium Omaha format) and `updates.json` (checksummed
-metadata), plus the verify-and-replace helpers in `server/update-utils.js`. Firefox does not read it:
-Mozilla updates the add-on from its page there.
+metadata), plus the verify-and-replace helpers in `server/update-utils.js`. Firefox reads
+`firefox-updates.json` there, for the add-on that Mozilla signed for our own distribution.
 
 ## Why this shape
 
@@ -27,11 +27,11 @@ atomically. A checksum alone comes from the same place as the download. While `u
 
 - Generator: `scripts/build-update-manifests.mjs` (writes `dist/update-manifests`; replaces `updates.xml`
   with a single version).
-- Firefox: the add-on's manifest has no `update_url`, since Mozilla refuses one in a listed add-on
-  (`scripts/firefox-manifest.mjs`). Its page and the API that says which version is on it are
-  `FIREFOX_ADDON_URL`, `FIREFOX_ADDON_API`, `FIREFOX_ADDON_MIN` (`server/setup/platform.js`).
-- Left over, used by nothing: `--xpi-url` of the generator (writes `firefox-updates.json`), `--firefox` of
-  `verify-update-channel.mjs`, `scripts/firefox-channel-guard.mjs`, `scripts/check-signed-firefox.mjs`.
+- Firefox: the add-on's `update_url` (`scripts/firefox-manifest.mjs`) names `firefox-updates.json`: version, link and
+  sha256 of the signed `.xpi`. The generator writes it with `--xpi-url`; `autodom-firefox.xpi` beside it is the same file,
+  for a first install. Only the `firefox` job of `release.yml` publishes them ([release](../../processes/release.md)), after
+  `scripts/firefox-channel-guard.mjs` (no older version) and `scripts/check-signed-firefox.mjs` (equals the build, has a
+  signature). Setup reads the same file (`server/setup/mozilla.js`, `FIREFOX_ADDON_MIN` in `platform.js`).
 - Extension `update_url`: `extension/manifest.json`; SW polls it (`extension/background/service-worker.js`,
   reads).
 - Signature: Ed25519 over the text of `updates.json` plus `commit`; `verifyUpdate`

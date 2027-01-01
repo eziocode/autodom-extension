@@ -100,7 +100,10 @@ node scripts/dev-firefox.mjs
 ```
 
 This builds the Firefox add-on and starts Firefox with it in a throwaway profile, for that session only. See
-[INSTALL.md](../INSTALL.md#install-for-development-the-temporary-add-on).
+[INSTALL.md](../INSTALL.md#install-for-development-the-temporary-add-on). To keep it, in Firefox ESR, Developer Edition
+or Nightly: [`--firefox-mode dev-persistent`](../INSTALL.md#install-for-testers-for-good-in-firefox-esr-developer-edition-or-nightly).
+
+`node tests/e2e/firefox-modes.mjs` tries both with a real Firefox in a throwaway home; `FIREFOX_ESR_BIN` names the second one.
 
 ## Benchmarks
 
@@ -134,6 +137,5 @@ the CRX, the Chrome zip and the share bundle, attaches them to a GitHub release,
 and publishes the npm package. Unpacked installs take the release only after the maintainer has signed it:
 [RELEASE-SIGNING.md](RELEASE-SIGNING.md).
 
-The Firefox add-on is not part of that. The maintainer submits a released version to
-[its page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/), by hand or by starting the workflow with
-`sign_firefox` turned on: [RELEASE-SIGNING.md](RELEASE-SIGNING.md#5-the-firefox-add-on).
+The Firefox add-on is not part of that. The maintainer has Mozilla sign a released version for our own distribution, with
+`scripts/sign-firefox.mjs` or by starting the workflow with `sign_firefox` turned on: [RELEASE-SIGNING.md](RELEASE-SIGNING.md#5-the-firefox-add-on).

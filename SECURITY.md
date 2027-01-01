@@ -83,8 +83,8 @@ The Firefox add-on links with the same challenge and proof. Three things differ:
    does not say which add-on it is. So the server sends a challenge to any origin of
    that form, and links none without the proof. The optional HTTP ports refuse such an
    origin, unless you allowed it yourself.
-2. Firefox starts the helper only for the add-on ID in its host manifest, the one of
-   [AutoDOM's page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/), and tells it which add-on calls, but not the origin.
+2. Firefox starts the helper only for the add-on ID in its host manifest, the one that
+   AutoDOM's add-on has signed and unsigned, and tells it which add-on calls, but not the origin.
    The add-on names its own, and the helper signs for a `moz-extension://` origin only.
    For a Chromium browser the helper never reads an origin from the request.
 3. A server from before Firefox support refuses the add-on with HTTP 401. The side panel
@@ -509,11 +509,22 @@ The folder is in your home directory, and the postinstall step never creates it 
 
   It never prints the contents of a settings file: one that it cannot read is named with the line only, somebody
   else's entry without its command, and the arguments of an old AutoDOM entry by the names of the options, without values. An entry in a form that it does
-  not know, such as a shell command, is never shown. Its only request to another server is to Mozilla's public API, when you choose
+  not know, such as a shell command, is never shown. Its only requests to another server are for the signed Firefox add-on, on GitHub, when you choose
   Firefox. It needs no administrator rights; only `setup.sh --company-policy` (`setup.ps1 -CompanyPolicy`) does, for the
   browser policy.
+- **What setup does for Firefox.**
+  - It reads `application.ini` of each Firefox program, which says the edition and version.
+  - **Signed:** it downloads the file to a temporary folder and uses it only when the checksum, AutoDOM's ID and the version
+    fit and a signature is inside. Whether that signature is good is checked by Firefox, which also asks you. The
+    file is deleted afterwards. The checksum comes from the same place as the file, so it shows only that it arrived whole;
+    what protects you here is Mozilla's signature.
+  - **dev-persistent:** it makes `~/.autodom/firefox-dev` (only you can read it) with a Firefox profile in which unsigned add-ons are
+    allowed. It never does that in Firefox Release, Beta or an edition it does not know, and never in another profile. It
+    writes to no other profile and not to Firefox's list of them.
+  - **status** reads `extensions.json` in your Firefox profiles and uses one value of it, whether AutoDOM's own add-on is
+    signed (`signedState`). Nothing about your other add-ons is shown, logged or kept.
 - **Who owns the native helper.** The helper is registered per user (no admin) and its manifest
-  allows only AutoDOM's extension ID, in Firefox the ID of its page at Mozilla. `autodom setup` and
+  allows only AutoDOM's extension ID, in Firefox that of its add-on. `autodom setup` and
   `setup.sh` register it for the server folder they run from, in the browsers you choose, and `npm install` renews it where it
   is registered, even if another checkout had it.
   An ordinary start (`autodom` run by your IDE) never takes it from a checkout that still
@@ -538,10 +549,10 @@ this updater. Three other ways do not use this key:
   npm's trusted publishing instead of a stored token.
 - **A managed Chrome install** is updated by Chrome, which checks the CRX signature. That key is in GitHub's
   secrets, in a job that installs nothing and runs only the repository's own packer.
-- **The Firefox add-on** is updated by Firefox from its page at Mozilla, which checks and signs each version and
-  may review it by hand, also later.
-  Whoever holds the Mozilla account or its keys can submit one. If the keys are in GitHub's secrets, they are in a job
-  that installs nothing, runs only the repository's own script and starts only by hand.
+- **The Firefox add-on** is updated by Firefox, from `firefox-updates.json` on GitHub Pages. Firefox takes only what Mozilla
+  signed for AutoDOM's ID. Whoever holds the Mozilla account's keys can have a version signed. If the keys are in GitHub's
+  secrets, they are in a job that starts only by hand, can only read, and runs the repository's own script and
+  Mozilla's `web-ext` with the packages it needs, each pinned by checksum.
 
 ## Reporting a vulnerability
 

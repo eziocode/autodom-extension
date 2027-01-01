@@ -60,11 +60,8 @@ powershell -ExecutionPolicy Bypass -File .\enterprise\install.ps1
 
 The installers above do not touch Firefox. Firefox has policies of its own, in a file named `policies.json`.
 
-> **Three things first.** Mozilla turned AutoDOM's page off on 1 January 2027, so this cannot work until the page is back.
-> It needs version 10.0.1 or newer on
-> [the add-on's page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/); the 2.1.0 before it does not
-> work with this AutoDOM. And this is written from Mozilla's documentation: AutoDOM has not been tried with Firefox
-> policies on any system.
+> **Two things first.** There is no signed add-on at the moment, so this cannot work yet. And this is written from Mozilla's
+> documentation: AutoDOM has not been tried with Firefox policies on any system.
 
 ### Install the add-on by policy
 
@@ -74,14 +71,14 @@ The installers above do not touch Firefox. Firefox has policies of its own, in a
     "ExtensionSettings": {
       "<ID of the add-on>": {
         "installation_mode": "force_installed",
-        "install_url": "https://addons.mozilla.org/firefox/downloads/latest/autodom/latest.xpi"
+        "install_url": "https://eziocode.github.io/autodom-extension/autodom-firefox.xpi"
       }
     }
   }
 }
 ```
 
-For `<ID of the add-on>` put the `guid` from <https://addons.mozilla.org/api/v5/addons/addon/autodom/>. Firefox also shows
+For `<ID of the add-on>` put `FIREFOX_EXTENSION_ID` from `server/native-host-install.js`. Firefox also shows
 it on `about:support`, under the add-ons, once AutoDOM is installed.
 
 `force_installed` installs it and keeps the user from removing it; with `normal_installed` the user can turn
@@ -104,10 +101,10 @@ The policy installs the add-on only. The add-on does not link without the native
 
 ```bash
 npm install -g @aswincodes/autodom
-autodom setup --browsers firefox --yes --no-wait
+autodom setup --browsers firefox --firefox-mode signed --yes --no-wait
 ```
 
-The second command ends with exit code 2 while the add-on is not linked yet. It writes the helper's manifest to the place where Firefox looks for it:
+The second command ends with exit code 2 while the add-on is not linked yet, and with 3 while there is no signed add-on. It writes the helper's manifest to the place where Firefox looks for it:
 
 | OS | Manifest of the helper |
 |---|---|
@@ -115,7 +112,7 @@ The second command ends with exit code 2 while the add-on is not linked yet. It 
 | macOS | `~/Library/Application Support/Mozilla/NativeMessagingHosts/com.autodom.bridge.json` |
 | Linux | `~/.mozilla/native-messaging-hosts/com.autodom.bridge.json` |
 
-It allows the add-on with the ID of that page only. AutoDOM has no installer for the whole machine here.
+It allows the add-on with AutoDOM's ID only. AutoDOM has no installer for the whole machine here.
 
 ### Sites where AutoDOM may not act
 
